@@ -1,0 +1,164 @@
+{
+  "name": "patchtrail",
+  "displayName": "PatchTrail — AI Blame, Multi-Agent History & Safe Handoff",
+  "description": "Read-only, zero-telemetry AI Blame, cross-agent session search, and secret-redacted Handoff Packs. Compatible with Claude Code, Codex, Gemini CLI, and Antigravity logs.",
+  "version": "0.1.0",
+  "publisher": "patchtrail-dev",
+  "pricing": "Free",
+  "license": "SEE LICENSE IN LICENSE",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#111111",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/patchtrail-dev/patchtrail"
+  },
+  "homepage": "https://github.com/patchtrail-dev/patchtrail#readme",
+  "bugs": {
+    "url": "https://github.com/patchtrail-dev/patchtrail/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "SCM Providers"
+  ],
+  "keywords": [
+    "ai blame",
+    "session history",
+    "diff viewer",
+    "markdown",
+    "prose diff",
+    "handoff",
+    "secret redaction",
+    "local first"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "patchtrail",
+          "title": "PatchTrail",
+          "icon": "$(history)"
+        }
+      ]
+    },
+    "views": {
+      "patchtrail": [
+        {
+          "id": "patchtrail.fileBlameView",
+          "name": "File AI Blame"
+        },
+        {
+          "id": "patchtrail.sessionsView",
+          "name": "Agent Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "patchtrail.openDashboard",
+        "title": "PatchTrail: Open Timeline & Search",
+        "icon": "$(search)"
+      },
+      {
+        "command": "patchtrail.showFileBlame",
+        "title": "PatchTrail: Show File AI Blame",
+        "icon": "$(git-compare)"
+      },
+      {
+        "command": "patchtrail.generateHandoff",
+        "title": "PatchTrail: Copy Redacted Handoff Pack",
+        "icon": "$(clippy)"
+      },
+      {
+        "command": "patchtrail.refreshIndex",
+        "title": "PatchTrail: Refresh Local Log Index",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "patchtrail.activateLicense",
+        "title": "PatchTrail: Activate Pro License Key",
+        "icon": "$(key)"
+      },
+      {
+        "command": "patchtrail.deactivateLicense",
+        "title": "PatchTrail: Deactivate Current Device",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "patchtrail.manageLicense",
+        "title": "PatchTrail: License Status & Upgrade",
+        "icon": "$(account)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "patchtrail.openDashboard",
+          "when": "view == patchtrail.sessionsView || view == patchtrail.fileBlameView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "patchtrail.refreshIndex",
+          "when": "view == patchtrail.sessionsView || view == patchtrail.fileBlameView",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "patchtrail.showFileBlame",
+          "group": "patchtrail@1"
+        },
+        {
+          "command": "patchtrail.generateHandoff",
+          "group": "patchtrail@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PatchTrail",
+      "properties": {
+        "patchtrail.extraLogDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional local directories to scan read-only for agent logs (for example custom Orca, WSL, or backup folders)."
+        },
+        "patchtrail.licenseProxyUrl": {
+          "type": "string",
+          "default": "https://patchtrail-license-proxy.patchtrail-dev.workers.dev",
+          "description": "Cloudflare Worker URL proxying Creem License API v1 (/activate, /validate, /deactivate). Leave blank before deployment."
+        },
+        "patchtrail.checkoutUrl": {
+          "type": "string",
+          "default": "",
+          "description": "External Creem checkout URL for Pro one-time license purchase."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.config.mjs",
+    "build:orca": "node esbuild.orca.mjs",
+    "typecheck": "tsc --noEmit",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test dist-test/test/core.test.js",
+    "package": "npm run compile && npx --yes @vscode/vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}

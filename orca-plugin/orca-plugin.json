@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 2,
+  "id": "patchtrail",
+  "name": "PatchTrail",
+  "version": "0.1.0",
+  "description": "Read-only local AI Blame, cross-agent session history (Claude Code, Codex, Gemini CLI, Antigravity), inline diff viewer, and secret-redacted Handoff Packs.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "patchtrail",
+        "title": "PatchTrail",
+        "icon": "layers",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "patchtrail.openPanel",
+        "title": "PatchTrail: Open Sidebar Panel"
+      },
+      {
+        "id": "patchtrail.refresh",
+        "title": "PatchTrail: Refresh Local Index"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "PatchTrail",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "PatchTrail — Local read-only AI Blame & Handoff (click to toggle sidebar)",
+        "command": "patchtrail.openPanel"
+      }
+    ],
+    "settings": [
+      {
+        "key": "extraLogDirs",
+        "title": "Extra Log Directories",
+        "description": "Comma-separated extra local directories to scan read-only.",
+        "type": "string",
+        "default": "",
+        "maxLength": 800
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.vsix
+.wrangler/
+.dev.vars
+.env
+*.log
+.DS_Store
+Thumbs.db
+LAUNCH_CHECKLIST.md
+
+.dev.vars*
+!.dev.vars.example
+!.env.example

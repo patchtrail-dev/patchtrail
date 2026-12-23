@@ -1,0 +1,6 @@
+name = "patchtrail-license-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+CREEM_API_BASE = "https://api.creem.io/v1"

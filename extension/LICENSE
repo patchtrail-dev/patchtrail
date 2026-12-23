@@ -1,0 +1,18 @@
+PatchTrail Software License
+
+Copyright (c) 2026 PatchTrail Dev
+
+1. Free Tier Grant
+You may install, use, and evaluate the free features of PatchTrail for personal or commercial work at no charge.
+
+2. Pro Features
+Pro features (such as cross-agent multi-session File AI Blame handoff aggregation, token usage analytics, and future batch/custom redaction rules) require a valid PatchTrail Pro license key issued through our authorized merchant of record (Creem). Each key allows activation on up to 3 devices by default and includes a 72-hour offline grace window.
+
+3. Restrictions
+You may not redistribute, resell, sublicense, or publish modified copies of the packaged PatchTrail extension or misrepresent them as official releases.
+
+4. Read-Only Design & No Warranty
+PatchTrail reads local session logs strictly read-only and is provided "as is", without warranty of any kind, express or implied. In no event shall the authors be liable for any claim, damages, or other liability arising from the use of this software.
+
+5. Third-Party Trademarks
+PatchTrail is an independent utility and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Microsoft. Product names appear solely to describe compatible local log formats.

@@ -1,0 +1,44 @@
+# PatchTrail — AI Blame, Prose Redline Diff & Safe Cross-Agent Handoff
+
+Local-first, read-only session history, file-level **AI Blame**, bilingual **Prose Redline Diff** for Markdown/specs/prompts, cross-agent search, and **secret-redacted Handoff Packs** for VS Code, Cursor, Windsurf, and compatible editors.
+
+No MCP rewiring. No cloud upload. No 7-day history lock.
+
+## Why PatchTrail
+
+- **100% read-only & zero telemetry**: Reads your local logs in place. Never modifies, deletes, or uploads session files, and sends zero background heartbeat pings.
+- **Prose Redline Diff (`Prose | Code` toggle)**: Automatically renders inline word/character-level redline diffs (red strikethrough + green highlight) for `.md`, `.markdown`, `.mdx`, `.txt`, `.rst`, `.adoc`, `.org`, `.tex`, and `.prompt` files — switch back to line-by-line code diff in one click.
+- **File AI Blame across ecosystems**: Right-click any file to see every session and prompt that edited it across:
+  - **Claude Code** (`~/.claude/projects/`)
+  - **Codex** (`~/.codex/sessions/` — both `apply_patch` and shell writes)
+  - **Standalone Gemini CLI** (`~/.gemini/tmp/`)
+  - **Antigravity** (`transcript.jsonl` / `transcript_full.jsonl`)
+- **Secret-redacted Handoff Pack**: Copies a clean Markdown context pack to move work to another agent while automatically stripping API keys and tokens (`sk-`, `AIza`, `ghp_`, `creem_`, `AKIA`, `Bearer`, `x-api-key`) to `[REDACTED]`.
+- **Clean timeline by default**: Hides noisy subagent runs and probe pings automatically, with a toggle when you want everything.
+
+## Free vs Pro (No Hostage History)
+
+| Feature | Free ($0 forever) | Pro ($14 early bird / $19 one-time) |
+| :--- | :---: | :---: |
+| Unlimited local history across all 4 agents | Yes | Yes |
+| File AI Blame sidebar & cross-agent search | Yes | Yes |
+| Prose Redline Diff & Code line diff toggle | Yes | Yes |
+| Single-session secret-redacted Handoff copy | Yes | Yes |
+| Cross-agent multi-session File Handoff Pack | — | Yes |
+| Token usage stats across sessions | — | Yes |
+| 3 devices · 72h offline grace · No subscription | — | Yes |
+
+## Quick Usage
+
+1. Click the **PatchTrail** icon in the Activity Bar to open **File AI Blame** and **Agent Sessions**, or run **`PatchTrail: Open Timeline & Search`** from the Command Palette.
+2. Right-click any file in the editor and choose **`PatchTrail: Show File AI Blame`** or **`PatchTrail: Copy Redacted Handoff Pack`**.
+3. On any edit card, toggle **`Prose | Code`** (document files default to `Prose`).
+4. Optional: add extra local log folders under `patchtrail.extraLogDirs` in Settings.
+
+## Privacy & Security
+
+PatchTrail runs locally inside your editor. External network calls happen **only** if you explicitly click **Activate Pro License Key** or **Deactivate Current Device** (to verify your Creem license key via our minimal proxy). No prompts, diffs, file paths, or usage telemetry ever leave your machine.
+
+## Disclaimer
+
+PatchTrail is an independent utility and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Microsoft. Product names appear solely to describe compatible local log formats.

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PatchTrail</title>
+  <link rel="stylesheet" href="./panel.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span class="brand-name">PatchTrail</span>
+          <span class="badge-ro" title="仅只读扫描本地日志，不修改文件，不联网">本地只读</span>
+        </div>
+        <button id="refreshBtn" class="btn btn-subtle" type="button" title="重新扫描本地会话日志">刷新</button>
+      </div>
+      <div class="summary-line" id="summaryLine">正在读取本地日志…</div>
+    </header>
+
+    <nav class="segmented" role="tablist" aria-label="视图切换">
+      <button id="tabSessions" class="seg-btn is-active" type="button" role="tab" aria-selected="true">会话回放</button>
+      <button id="tabFiles" class="seg-btn" type="button" role="tab" aria-selected="false">按文件查改</button>
+    </nav>
+
+    <section class="controls">
+      <div class="search-wrap">
+        <input id="searchInput" class="search-input" type="search" placeholder="搜索提示词、标题或文件名…" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="filter-row">
+        <div class="pills" id="agentPills" role="group" aria-label="Agent 筛选">
+          <button class="pill is-active" data-agent="all" type="button">全部</button>
+          <button class="pill" data-agent="claude" type="button">Claude</button>
+          <button class="pill" data-agent="codex" type="button">Codex</button>
+          <button class="pill" data-agent="gemini" type="button">Gemini</button>
+          <button class="pill" data-agent="antigravity" type="button">Antigravity</button>
+        </div>
+        <label class="toggle" id="subagentToggleWrap" title="显示无直接用户输入的子代理记录">
+          <input id="subagentToggle" type="checkbox" />
+          <span>含子代理</span>
+        </label>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="errorBanner" class="error-banner" role="alert" hidden></div>
+
+    <main id="sessionsPane" class="pane">
+      <section class="list-card" aria-label="会话列表">
+        <div class="section-meta">
+          <span id="sessionsCountMeta">会话</span>
+          <span id="filteredMeta" class="muted"></span>
+        </div>
+        <div id="sessionList" class="item-list"></div>
+      </section>
+
+      <section id="sessionDetail" class="detail-card" aria-label="会话详情"></section>
+    </main>
+
+    <main id="filesPane" class="pane" hidden>
+      <section class="list-card" aria-label="被改写文件">
+        <div class="section-meta">
+          <span id="filesCountMeta">文件</span>
+          <span class="muted">含子代理真实改写</span>
+        </div>
+        <div id="fileList" class="item-list"></div>
+      </section>
+
+      <section id="fileDetail" class="detail-card" aria-label="文件改写时间线"></section>
+    </main>
+  </div>
+
+  <script src="./panel.js"></script>
+</body>
+</html>

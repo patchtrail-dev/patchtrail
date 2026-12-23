@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PatchTrail — AI Blame &amp; Safe Cross-Agent Handoff</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --surface: #ffffff;
+    --ink: #111111;
+    --muted: #666666;
+    --line: #e5e5e5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0c0d;
+      --surface: #141416;
+      --ink: #f5f5f7;
+      --muted: #98989d;
+      --line: #26262a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    line-height: 1.55; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 64px 24px 96px; }
+  nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 72px; }
+  .logo { font-weight: 600; font-size: 16px; letter-spacing: -0.02em; }
+  .tag { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; }
+  h1 { font-size: clamp(36px, 5vw, 54px); letter-spacing: -0.035em; line-height: 1.08; margin: 0 0 20px; font-weight: 650; }
+  .lead { font-size: 19px; color: var(--muted); max-width: 660px; margin: 0 0 32px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 64px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 12px 22px; border-radius: 10px; font-size: 14px; font-weight: 500;
+    text-decoration: none; border: 1px solid var(--line); color: var(--ink); background: var(--surface);
+  }
+  .btn.primary { background: var(--ink); color: var(--bg); border-color: transparent; }
+  .demo {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+    padding: 20px; margin-bottom: 64px; text-align: left;
+  }
+  .mock-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 14px;
+  }
+  .mock-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .mock-toggle {
+    display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    font-size: 11px; color: var(--muted);
+  }
+  .mock-toggle span { padding: 3px 10px; }
+  .mock-toggle .on { background: var(--ink); color: var(--bg); font-weight: 500; }
+  .mock-meta { font-size: 12px; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .mock-meta code { font-family: ui-monospace, "SF Mono", Consolas, monospace; color: var(--ink); font-weight: 600; }
+  .mock-prose {
+    border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+    background: var(--bg); font-size: 14px; line-height: 1.7;
+  }
+  .mock-prose del {
+    background: rgba(220, 38, 38, 0.13); color: #b91c1c;
+    text-decoration: line-through; border-radius: 4px; padding: 1px 4px;
+  }
+  .mock-prose ins {
+    background: rgba(22, 163, 74, 0.15); color: #15803d;
+    text-decoration: none; border-radius: 4px; padding: 1px 4px;
+  }
+  @media (prefers-color-scheme: dark) {
+    .mock-prose del { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .mock-prose ins { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+  }
+  .mock-foot {
+    margin-top: 12px; display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted);
+  }
+  .mock-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; border: 1px solid var(--line); color: var(--ink); font-size: 11.5px;
+    background: var(--bg);
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 64px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    padding: 22px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+  .card p { margin: 0; font-size: 14px; color: var(--muted); }
+  .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 64px; }
+  .price { font-size: 32px; font-weight: 650; letter-spacing: -0.03em; margin: 8px 0 12px; }
+  ul { padding-left: 18px; margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+  li { margin-bottom: 6px; }
+  footer { border-top: 1px solid var(--line); padding-top: 24px; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <div class="logo">PatchTrail</div>
+      <div class="tag">Read-only · Zero telemetry</div>
+    </nav>
+
+    <h1>Git blame, for every AI coding session.</h1>
+    <p class="lead">
+      See which agent edited any file, search across local logs, and copy a secret-redacted Handoff Pack to switch models in one click. No MCP rewiring. No cloud upload.
+    </p>
+
+    <div class="cta">
+      <a class="btn primary" href="#pricing">Get Pro — $14 Early Bird</a>
+      <a class="btn" href="https://github.com/patchtrail-dev/patchtrail/releases/latest">Install Free (.vsix)</a>
+    </div>
+
+    <div class="demo" aria-label="PatchTrail Prose Redline Diff Preview">
+      <div class="mock-top">
+        <div class="mock-brand">
+          <span>PatchTrail</span>
+          <span class="tag">Read-only · Local</span>
+        </div>
+        <div class="mock-toggle" aria-hidden="true">
+          <span class="on">Prose</span>
+          <span>Code</span>
+        </div>
+      </div>
+      <div class="mock-meta">
+        <span><code>pricing-spec.md</code> · 2 changes · -3 / +6 units</span>
+        <span>Claude Code → Codex · 2m ago</span>
+      </div>
+      <div class="mock-prose">
+        Billing model: <del>$19/mo subscription</del> <ins>$14 one-time early bird</ins> via Creem, supporting <ins>Claude Code, Codex, and </ins>Gemini CLI logs with zero cloud upload.
+      </div>
+      <div class="mock-foot">
+        <span class="mock-pill">Copied Handoff Pack · 2 secret patterns [REDACTED]</span>
+        <span>Strips <code>sk-…</code>, <code>AIza…</code>, <code>ghp_…</code>, and Bearer tokens locally</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Read-only by design</h3>
+        <p>PatchTrail never edits, deletes, or uploads your local session files. Zero background heartbeat pings.</p>
+      </div>
+      <div class="card">
+        <h3>Prose Redline Diff</h3>
+        <p>Word- and character-level inline diffs for Markdown, PRDs, and prompts — switch to line-by-line code diff in one click.</p>
+      </div>
+      <div class="card">
+        <h3>Secret-redacted Handoff</h3>
+        <p>Copies a crisp Markdown context pack while stripping <code>sk-</code>, <code>AIza</code>, <code>ghp_</code>, <code>creem_</code>, and Bearer tokens automatically.</p>
+      </div>
+      <div class="card">
+        <h3>Four ecosystems + Orca</h3>
+        <p>Compatible with Claude Code, Codex, standalone Gemini CLI, and Antigravity logs in VS Code, Cursor, Windsurf, plus a companion read-only Orca sidebar plugin.</p>
+      </div>
+    </div>
+
+    <div class="pricing" id="pricing">
+      <div class="card">
+        <div class="tag">Free</div>
+        <div class="price">$0</div>
+        <ul>
+          <li>Full local history across all 4 agents (no 7-day lock)</li>
+          <li>File AI Blame sidebar, prose &amp; code diffs</li>
+          <li>Cross-agent full-text search</li>
+          <li>Single-session secret-redacted handoff copy</li>
+        </ul>
+        <a class="btn" id="install" href="https://github.com/patchtrail-dev/patchtrail/releases/latest">Install from Marketplace</a>
+      </div>
+      <div class="card" style="border-color: var(--ink);">
+        <div class="tag">One-time · No subscription</div>
+        <div class="price">$14 <span style="font-size:14px;color:var(--muted);font-weight:400;">early bird ($19 later)</span></div>
+        <ul>
+          <li>Everything in Free, forever</li>
+          <li>Cross-agent File AI Blame Handoff Pack aggregation</li>
+          <li>Token usage stats across sessions</li>
+          <li>Custom log dirs &amp; redaction rule support</li>
+          <li>3 devices · 72h offline grace</li>
+        </ul>
+        <a class="btn primary" href="mailto:support@patchtrail.dev?subject=PatchTrail%20Pro%20Early%20Access">Pro Checkout Opening Soon</a>
+      </div>
+    </div>
+
+    <footer>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px;">
+        <a href="./privacy.html" style="color:var(--ink);text-decoration:none;">Privacy Policy</a>
+        <a href="./terms.html" style="color:var(--ink);text-decoration:none;">Terms of Service</a>
+        <a href="./refund.html" style="color:var(--ink);text-decoration:none;">Refund Policy</a>
+        <a href="mailto:support@patchtrail.dev" style="color:var(--ink);text-decoration:none;">support@patchtrail.dev</a>
+      </div>
+      Disclaimer: PatchTrail is an independent utility and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Microsoft. Product names appear solely to describe compatible local log formats.
+    </footer>
+  </div>
+</body>
+</html>

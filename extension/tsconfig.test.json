@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "lib": ["ES2022"],
+    "outDir": "./dist-test",
+    "rootDir": ".",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "types": ["node"]
+  },
+  "include": [
+    "src/types.ts",
+    "src/utils.ts",
+    "src/parsers/**/*.ts",
+    "src/index/**/*.ts",
+    "src/handoff/**/*.ts",
+    "src/license/policy.ts",
+    "test/**/*.ts"
+  ]
+}
