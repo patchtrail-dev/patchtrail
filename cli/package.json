@@ -1,0 +1,34 @@
+{
+  "name": "patchtrail",
+  "version": "0.1.1",
+  "description": "Zero-dependency local-first CLI for cross-agent AI Blame, Prose Redline Diff, and secret-redacted Handoff Packs across Claude Code, Codex, Gemini CLI, and Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "patchtrail": "./bin/patchtrail.mjs"
+  },
+  "files": [
+    "bin/",
+    "core.mjs",
+    "SKILL.md",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/cli.test.mjs"
+  },
+  "keywords": [
+    "ai",
+    "cli",
+    "claude-code",
+    "codex",
+    "gemini",
+    "antigravity",
+    "handoff",
+    "blame",
+    "diff",
+    "agent-skill"
+  ]
+}

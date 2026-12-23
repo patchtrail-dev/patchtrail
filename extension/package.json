@@ -15,7 +15,7 @@
     "type": "git",
     "url": "https://github.com/patchtrail-dev/patchtrail"
   },
-  "homepage": "https://github.com/patchtrail-dev/patchtrail#readme",
+  "homepage": "https://patchtrail.dev",
   "bugs": {
     "url": "https://github.com/patchtrail-dev/patchtrail/issues"
   },
@@ -136,7 +136,7 @@
         },
         "patchtrail.licenseProxyUrl": {
           "type": "string",
-          "default": "https://patchtrail-license-proxy.patchtrail-dev.workers.dev",
+          "default": "https://api.patchtrail.dev",
           "description": "Cloudflare Worker URL proxying Creem License API v1 (/activate, /validate, /deactivate). Leave blank before deployment."
         },
         "patchtrail.checkoutUrl": {

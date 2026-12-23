@@ -7,5 +7,9 @@
   },
   "assets": {
     "directory": "landing"
-  }
+  },
+  "routes": [
+    { "pattern": "patchtrail.dev", "custom_domain": true },
+    { "pattern": "www.patchtrail.dev", "custom_domain": true }
+  ]
 }

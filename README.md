@@ -12,12 +12,13 @@ Local-first, read-only AI coding history, file-level **AI Blame**, cross-agent s
 - **Secret-redacted Handoff Pack**: One click turns any session or file timeline into a clean Markdown handoff pack with API keys, bearer tokens, and secrets automatically redacted (`[REDACTED]`) — no MCP server rewiring required.
 - **Zero-server licensing**: Pro unlock uses Creem License Keys routed through your own Cloudflare Worker proxy (`worker/`).
 
-## Repository Layout (1 Core, 2 Shells)
+## Repository Layout (1 Core, 3 Shells)
 
-- `extension/` — VS Code / Open VSX extension (`patchtrail-0.1.0.vsix`) for commercial distribution; also holds the shared local parsing/blame/prose-diff/handoff core (`src/core-entry.ts` → `npm run build:orca`).
+- `extension/` — VS Code / Open VSX extension (`patchtrail-0.1.0.vsix`) for commercial distribution; also holds the shared local parsing/blame/prose-diff/handoff core (`src/core-entry.ts`).
 - `orca-plugin/` — Native read-only Orca right-sidebar plugin (`local.patchtrail`) sharing the bundled core (`src/core.mjs`) for immediate in-Orca testing and daily dogfooding.
+- `cli/` + `skills/patchtrail/SKILL.md` — Zero-dependency read-only CLI (`list`, `search`, `blame --prose`, `handoff --latest`) and Agent Skill so Claude Code, Codex, Antigravity, DSH, or OpenCode can pull redacted handoffs automatically without MCP rewiring.
 - `worker/` — Zero-cost Cloudflare Worker proxy for Creem License API v1
-- `landing/` — Minimal static landing page (`index.html`)
+- `landing/` — Minimal static landing page (`index.html`) + legal pages (`privacy.html`, `terms.html`, `refund.html`)
 
 ## Quick Start
 

@@ -1,0 +1,50 @@
+# PatchTrail CLI (`v0.1.1`)
+
+Zero-dependency, read-only CLI for cross-agent session search, file **AI Blame**, inline **Prose Redline Diff**, and **secret-redacted Handoff Packs** across **Claude Code**, **Codex**, **Gemini CLI**, and **Antigravity**.
+
+- **Zero runtime dependencies** (Node.js >= 20 builtins only)
+- **100% read-only** — reads local logs in place; never writes or modifies session files
+- **Zero network / zero telemetry** — nothing ever leaves your machine
+
+## Install / Run
+
+```bash
+# Run directly with npx
+npx patchtrail list
+
+# Or install globally
+npm install -g patchtrail
+patchtrail --help
+```
+
+## Commands
+
+### `list`
+List recent sessions across all detected local agents:
+```bash
+patchtrail list [--agent all|claude|codex|gemini|antigravity] [--limit 20] [--include-subagents] [--include-noise] [--extra-dir <dir>] [--json]
+```
+
+### `search`
+Search sessions by prompt text, edited file path, workspace path, or branch:
+```bash
+patchtrail search "<query>" [--agent all|claude|codex|gemini|antigravity] [--limit 20] [--include-subagents] [--include-noise] [--extra-dir <dir>] [--json]
+```
+
+### `blame`
+Show cross-agent AI edit history for a file. Add `--prose` for word/char change stats and inline `[-del/+add]` markers (ideal for `.md`, `.txt`, specs, and prompts):
+```bash
+patchtrail blame <filePath> [--prose] [--extra-dir <dir>] [--json]
+```
+
+### `handoff`
+Emit a clean, secret-redacted Markdown Handoff Pack to stdout (`sk-`, `AIza`, `ghp_`, `creem_`, `AKIA`, `Bearer`, `x-api-key` automatically replaced with `[REDACTED]`):
+```bash
+patchtrail handoff [--latest | --session <id> | --file <filePath>] [--agent all|claude|codex|gemini|antigravity] [--extra-dir <dir>] [--json]
+```
+
+`--extra-dir` is repeatable (`--extra-dir /path/a --extra-dir /path/b`).
+
+## Agent Skill
+
+A cross-tool Agent Skill (`SKILL.md`) is included in this package (`cli/SKILL.md` and `skills/patchtrail/SKILL.md`) so Claude Code, Codex, Antigravity, DSH, and OpenCode can automatically inspect prior file edits and pull redacted handoff context.
