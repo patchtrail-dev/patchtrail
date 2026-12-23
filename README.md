@@ -1,5 +1,7 @@
 # PatchTrail
 
+> **Source and licensing**: PatchTrail source is proprietary. Official packages are governed by their included license files. See the repository LICENSE before copying, modifying, or redistributing anything.
+
 Local-first, read-only AI coding history, file-level **AI Blame**, cross-agent search, and **secret-redacted Handoff Packs** for VS Code, Cursor, Windsurf, and compatible editors.
 
 > **Disclaimer**: PatchTrail is an independent utility and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Microsoft. Product names are used solely to indicate log-format compatibility.

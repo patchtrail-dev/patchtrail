@@ -121,12 +121,12 @@ function withFixtures(fn) {
 test("--help and --version exit 0 with usage and version", () => {
   const helpRes = spawnSync(process.execPath, [CLI_BIN, "--help"], { encoding: "utf8" });
   assert.equal(helpRes.status, 0);
-  assert.match(helpRes.stdout, /patchtrail v0\.1\.1/);
+  assert.match(helpRes.stdout, /patchtrail v0\.1\.2/);
   assert.match(helpRes.stdout, /Commands:/);
 
   const verRes = spawnSync(process.execPath, [CLI_BIN, "--version"], { encoding: "utf8" });
   assert.equal(verRes.status, 0);
-  assert.equal(verRes.stdout.trim(), "0.1.1");
+  assert.equal(verRes.stdout.trim(), "0.1.2");
 });
 
 test("list --json scans repeatable --extra-dir and returns sorted sessions", () => {

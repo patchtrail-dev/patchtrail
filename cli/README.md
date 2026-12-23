@@ -1,6 +1,8 @@
-# PatchTrail CLI (`v0.1.1`)
+# PatchTrail CLI (`v0.1.2`)
 
 Zero-dependency, read-only CLI for cross-agent session search, file **AI Blame**, inline **Prose Redline Diff**, and **secret-redacted Handoff Packs** across **Claude Code**, **Codex**, **Gemini CLI**, and **Antigravity**.
+
+> **License**: This package is distributed under the PatchTrail Software License in `LICENSE`. It is not MIT or open source. You may use the official package under that license, but you may not redistribute, resell, sublicense, or publish modified packaged copies without written permission.
 
 - **Zero runtime dependencies** (Node.js >= 20 builtins only)
 - **100% read-only** — reads local logs in place; never writes or modifies session files

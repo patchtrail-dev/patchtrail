@@ -1,0 +1,18 @@
+PatchTrail Source License
+
+Copyright (c) 2026 Ives Ma. All rights reserved.
+
+The source code, documentation, design assets, and other original materials in this
+repository are proprietary works of the copyright holder. No license is granted to
+copy, modify, merge, publish, distribute, sublicense, sell, or create derivative
+works from the repository contents, except where a separate file or written
+agreement expressly grants that right.
+
+The official packaged PatchTrail extension and CLI are governed by the license file
+included with each package. Third-party dependencies remain under their own licenses.
+PatchTrail names, logos, and other brand assets are not licensed by this notice.
+
+This notice does not limit rights that cannot legally be waived, or the rights
+GitHub grants its users to view and fork a public repository under its Terms of
+Service. A fork or copy does not receive permission to redistribute or sell the
+software unless an applicable package license or written agreement permits it.
