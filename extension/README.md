@@ -18,7 +18,7 @@ No MCP rewiring. No cloud upload. No 7-day history lock.
 
 ## Free vs Pro (No Hostage History)
 
-| Feature | Free ($0 forever) | Pro ($14 early bird / $19 one-time) |
+| Feature | Free ($0 forever) | Pro ($14 one-time) |
 | :--- | :---: | :---: |
 | Unlimited local history across all 4 agents | Yes | Yes |
 | File AI Blame sidebar & cross-agent search | Yes | Yes |
