@@ -2,7 +2,7 @@
   "name": "patchtrail",
   "displayName": "PatchTrail — AI Blame, Multi-Agent History & Safe Handoff",
   "description": "Read-only, zero-telemetry AI Blame, cross-agent session search, and secret-redacted Handoff Packs. Compatible with Claude Code, Codex, Gemini CLI, and Antigravity logs.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "patchtrail-dev",
   "pricing": "Free",
   "license": "SEE LICENSE IN LICENSE",
