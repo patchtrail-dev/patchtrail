@@ -32,7 +32,7 @@ export class FileBlameItem extends vscode.TreeItem {
     this.command = {
       command: "patchtrail.openDashboard",
       title: "Inspect Change",
-      arguments: [{ sessionId: event.sessionId, filePath: event.filePath }],
+      arguments: [{ sessionId: `${event.agent}:${event.sessionId}`, filePath: event.filePath }],
     };
   }
 }

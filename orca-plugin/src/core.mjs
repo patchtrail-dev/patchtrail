@@ -1,3 +1,7 @@
+// src/index/store.ts
+import * as path5 from "node:path";
+import { createHash } from "node:crypto";
+
 // src/parsers/claude.ts
 import * as os from "node:os";
 import * as path2 from "node:path";
@@ -8,18 +12,25 @@ import * as path from "node:path";
 function normalizeFilePath(raw) {
   if (!raw) return "";
   let p = raw.trim().replace(/\\/g, "/");
-  if (p.toLowerCase().startsWith("file:///")) {
-    p = decodeURIComponent(p.slice(8));
+  if (!p) return "";
+  if (/^file:\//i.test(p)) {
+    try {
+      const url = new URL(p);
+      p = url.hostname ? "//" + url.hostname + url.pathname : url.pathname;
+      p = decodeURIComponent(p).replace(/\\/g, "/");
+    } catch {
+    }
+    if (/^\/[a-z]:\//i.test(p)) p = p.slice(1);
   }
-  p = p.replace(/\/+/g, "/");
-  if (/^[A-Za-z]:\//.test(p)) {
-    p = p[0].toLowerCase() + p.slice(1);
-    p = p.toLowerCase();
+  p = p.replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\/(?=[a-z]:\/)/i, "");
+  if (/^[a-z]:\/|^\/\/[^/]/i.test(p)) {
+    return path.win32.normalize(p).replace(/\\/g, "/").toLowerCase();
   }
-  return p;
+  return path.posix.normalize(p);
 }
 function parseTimestamp(value, fallback = 0) {
   if (typeof value === "number" && Number.isFinite(value)) {
+    if (Math.abs(value) > 864e13) return fallback;
     return value > 0 && value < 1e11 ? value * 1e3 : value;
   }
   if (typeof value === "string" && value.trim()) {
@@ -72,37 +83,52 @@ function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
   }
   return results;
 }
+function readRange(fd, offset, length) {
+  const buffer = Buffer.allocUnsafe(length);
+  let read = 0;
+  while (read < length) {
+    const count = fs.readSync(fd, buffer, read, length - read, offset + read);
+    if (count === 0) break;
+    read += count;
+  }
+  return buffer.subarray(0, read);
+}
+function appendJsonl(rows, bytes) {
+  for (const line of bytes.toString("utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      rows.push(JSON.parse(trimmed));
+    } catch {
+    }
+  }
+}
 function readJsonlLines(filePath, maxBytes = 12 * 1024 * 1024) {
-  let raw;
+  const rows = [];
   try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > maxBytes) {
-      const fd = fs.openSync(filePath, "r");
-      try {
-        const buf = Buffer.alloc(maxBytes);
-        fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
-        const text = buf.toString("utf8");
-        const firstNl = text.indexOf("\n");
-        raw = firstNl >= 0 ? text.slice(firstNl + 1) : text;
-      } finally {
-        fs.closeSync(fd);
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const { size } = fs.fstatSync(fd);
+      if (size <= maxBytes) {
+        appendJsonl(rows, readRange(fd, 0, size));
+      } else {
+        const headBytes = Math.min(1024 * 1024, Math.floor(maxBytes / 4));
+        const tailBytes = maxBytes - headBytes;
+        const head = readRange(fd, 0, headBytes);
+        appendJsonl(rows, head.subarray(0, head.lastIndexOf(10) + 1));
+        rows.historyTruncated = true;
+        rows.tailStart = rows.length;
+        const tail = readRange(fd, size - tailBytes, tailBytes);
+        const newline = tail.indexOf(10);
+        if (newline >= 0) appendJsonl(rows, tail.subarray(newline + 1));
       }
-    } else {
-      raw = fs.readFileSync(filePath, "utf8");
+    } finally {
+      fs.closeSync(fd);
     }
   } catch {
     return [];
   }
-  const out = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      out.push(JSON.parse(trimmed));
-    } catch {
-    }
-  }
-  return out;
+  return rows;
 }
 function fileMtimeMs(filePath) {
   try {
@@ -166,13 +192,30 @@ function parseClaudeSessionFile(filePath) {
   let lastPrompt = "";
   const userPrompts = [];
   const edits = [];
+  let lastAssistantReply;
+  let isSubagent = false;
+  const failedTools = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || !("message" in row)) continue;
+    const message = row.message;
+    if (!Array.isArray(message?.content)) continue;
+    for (const block of message.content) {
+      if (block?.type === "tool_result" && block.is_error === true && typeof block.tool_use_id === "string") {
+        failedTools.add(block.tool_use_id);
+      }
+    }
+  }
   const tokens = {
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
     cacheWriteTokens: 0
   };
-  for (const raw of rows) {
+  for (const [index, raw] of rows.entries()) {
+    if (index === rows.tailStart) {
+      lastPrompt = "";
+      lastAssistantReply = void 0;
+    }
     if (!raw || typeof raw !== "object") continue;
     const rec = raw;
     const ts = parseTimestamp(rec.timestamp, fallbackTime);
@@ -180,6 +223,7 @@ function parseClaudeSessionFile(filePath) {
       startedAt = Math.min(startedAt, ts);
       updatedAt = Math.max(updatedAt, ts);
     }
+    if (rec.isSidechain === true) isSubagent = true;
     if (!cwd && typeof rec.cwd === "string") cwd = rec.cwd;
     if (!branch && typeof rec.gitBranch === "string") branch = rec.gitBranch;
     const type = rec.type;
@@ -193,7 +237,7 @@ function parseClaudeSessionFile(filePath) {
       if (!hasOnlyToolResults && text && !text.startsWith("<local-command")) {
         turns++;
         lastPrompt = truncate(text, 220);
-        if (userPrompts.length < 30) userPrompts.push(lastPrompt);
+        userPrompts.push(lastPrompt);
       }
     }
     if (type === "assistant" && msg) {
@@ -205,11 +249,16 @@ function parseClaudeSessionFile(filePath) {
         tokens.cacheWriteTokens += Number(usage.cache_creation_input_tokens || 0);
       }
       const content = msg.content;
+      const publicText = Array.isArray(content) ? content.filter((block) => block?.type === "text" && typeof block.text === "string") : content;
+      const reply = safeTextFromContent(publicText).trim();
+      if (reply && (!msg.stop_reason || msg.stop_reason === "end_turn") && !(Array.isArray(content) && content.some((block) => block?.type === "tool_use"))) {
+        lastAssistantReply = { text: clipBlock(reply, 8e3), timestamp: ts };
+      }
       if (Array.isArray(content)) {
         for (const item of content) {
           if (!item || typeof item !== "object") continue;
           const block = item;
-          if (block.type !== "tool_use") continue;
+          if (block.type !== "tool_use" || failedTools.has(String(block.id))) continue;
           const name = String(block.name || "");
           const input = block.input && typeof block.input === "object" ? block.input : null;
           if (!input) continue;
@@ -302,8 +351,11 @@ function parseClaudeSessionFile(filePath) {
     updatedAt,
     turns,
     userPrompts,
+    isSubagent,
+    lastAssistantReply,
     edits,
     tokens,
+    historyTruncated: rows.historyTruncated,
     sourceFile: filePath,
     searchableText,
     isNoise
@@ -373,13 +425,14 @@ function parseApplyPatchText(patchText) {
   return results;
 }
 function resolveFilePath(fp, cwd) {
-  if (!fp) return fp;
-  if (/^[A-Za-z]:[\\/]/.test(fp) || fp.startsWith("/")) return fp;
-  return cwd ? path3.join(cwd, fp) : fp;
+  if (!fp || !cwd || path3.win32.isAbsolute(fp) || /^file:\//i.test(fp)) return fp;
+  if (/^file:\//i.test(cwd)) cwd = normalizeFilePath(cwd);
+  const paths = /^[a-z]:[\\/]|^[\\/]{2}/i.test(cwd) ? path3.win32 : path3.posix;
+  return paths.join(cwd, fp);
 }
 function cleanExtractedPath(raw) {
   let s = raw.trim().replace(/^['"`]+|['"`]+$/g, "");
-  s = s.replace(/\\\\/g, "\\");
+  if (!s.startsWith("\\\\") || s.startsWith("\\\\\\\\")) s = s.replace(/\\\\/g, "\\");
   if (!s || s.length < 3 || s.length > 260 || /^https?:\/\//i.test(s) || s.includes("${") || s.includes("\n") || !/[./\\]/.test(s)) {
     return "";
   }
@@ -413,18 +466,56 @@ function extractExecWrittenFiles(raw) {
   }
   return [...found];
 }
+function record(value) {
+  return value && typeof value === "object" ? value : void 0;
+}
+function messageText(content, role) {
+  const textType = role === "user" ? "input_text" : "output_text";
+  const parts = Array.isArray(content) ? content : [content];
+  const visible = parts.filter((part) => {
+    const type = String(record(part)?.type || "text").toLowerCase();
+    return type === textType || type === "text";
+  });
+  if (role === "assistant") return safeTextFromContent(visible).trim();
+  return visible.map((part) => {
+    const text = safeTextFromContent([part]).trim();
+    if (/^# AGENTS\.md\b/i.test(text) || /^Message Type: (?:NEW_TASK|MESSAGE|FINAL_ANSWER)\s+Task name:/i.test(text)) return "";
+    return text.replace(/^(?:<(environment_context|permissions instructions|codex_internal_context|subagent_notification|turn_aborted|collaboration_mode|model_switch|skill|system-reminder)\b[^>]*>[\s\S]*?(?:<\/\1>|$)\s*)+/i, "").trim();
+  }).filter(Boolean).join("\n");
+}
+function decodeToolValue(value) {
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
+    try {
+      return JSON.parse(value);
+    } catch {
+    }
+  }
+  return value;
+}
+function failedPatch(payload) {
+  if (payload.success === false || payload.is_error === true || /^(failed|error|cancelled|canceled|declined)$/i.test(String(payload.status))) return true;
+  const output = decodeToolValue(payload.output);
+  const result = record(output);
+  const exitCode = record(result?.metadata)?.exit_code ?? result?.exit_code;
+  if (result?.success === false || typeof exitCode === "number" && exitCode !== 0) return true;
+  const message = String(result?.output ?? output ?? "").trim();
+  return /^(?:apply_patch (?:verification )?failed|failed to (?:find expected lines|read file|apply patch)|patch (?:rejected|failed)|error:)/i.test(message);
+}
 function parseCodexSessionFile(filePath) {
   const rows = readJsonlLines(filePath);
   if (rows.length === 0) return null;
   const fallbackTime = fileMtimeMs(filePath);
   let sessionId = path3.basename(filePath, ".jsonl");
   let cwd = "";
-  const branch = "";
+  let branch = "";
+  let isSubagent = false;
   let startedAt = Number.MAX_SAFE_INTEGER;
   let updatedAt = 0;
-  let turns = 0;
+  let lastUserText = "";
+  const promptSources = /* @__PURE__ */ new Set();
   let lastPrompt = "";
   const userPrompts = [];
+  let lastAssistantReply;
   const edits = [];
   const tokens = {
     inputTokens: 0,
@@ -433,16 +524,29 @@ function parseCodexSessionFile(filePath) {
     cacheWriteTokens: 0
   };
   let seenTokenRecord = false;
-  for (const raw of rows) {
-    if (!raw || typeof raw !== "object") continue;
-    const rec = raw;
+  const failedCalls = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    const payload = record(record(row)?.payload);
+    if (!payload || typeof payload.call_id !== "string") continue;
+    if (payload.type === "patch_apply_end" || payload.type === "custom_tool_call_output" || payload.type === "function_call_output") {
+      if (failedPatch(payload)) failedCalls.add(payload.call_id);
+    }
+  }
+  for (const [index, raw] of rows.entries()) {
+    if (index === rows.tailStart) {
+      lastPrompt = "";
+      lastAssistantReply = void 0;
+      promptSources.clear();
+    }
+    const rec = record(raw);
+    if (!rec) continue;
     const ts = parseTimestamp(rec.timestamp, fallbackTime);
     if (ts > 0) {
       startedAt = Math.min(startedAt, ts);
       updatedAt = Math.max(updatedAt, ts);
     }
     const type = String(rec.type || "");
-    const payload = rec.payload && typeof rec.payload === "object" ? rec.payload : null;
+    const payload = record(rec.payload);
     if (!payload) continue;
     if (type === "session_meta") {
       if (typeof payload.id === "string" && payload.id) sessionId = payload.id;
@@ -450,6 +554,9 @@ function parseCodexSessionFile(filePath) {
         sessionId = payload.session_id;
       }
       if (typeof payload.cwd === "string") cwd = payload.cwd;
+      const gitBranch = record(payload.git)?.branch ?? payload.branch;
+      if (typeof gitBranch === "string") branch = gitBranch;
+      isSubagent = payload.source === "subagent" || Boolean(record(payload.source)?.subagent);
       const metaTs = parseTimestamp(payload.timestamp, 0);
       if (metaTs > 0) {
         startedAt = Math.min(startedAt, metaTs);
@@ -477,100 +584,88 @@ function parseCodexSessionFile(filePath) {
         );
       }
     }
-    if (type === "response_item" && payload.role === "user") {
-      const text = safeTextFromContent(payload.content).trim();
-      if (text && !text.startsWith("# AGENTS.md") && !text.startsWith("<environment_context>") && !text.startsWith("<permissions instructions>")) {
-        turns++;
-        lastPrompt = truncate(text, 220);
-        if (userPrompts.length < 30) userPrompts.push(lastPrompt);
+    if (type === "turn_context" && typeof payload.cwd === "string") cwd = payload.cwd;
+    const event = type === "event_msg" ? payload.type : void 0;
+    const item = event === "item_completed" ? record(payload.item) : void 0;
+    const isMessage = type === "response_item" && (payload.type === "message" || !payload.type);
+    if (event === "task_started" || event === "turn_started") promptSources.clear();
+    if (isMessage && payload.role === "user" || event === "user_message" || item?.type === "UserMessage") {
+      const content = item?.content ?? payload.message ?? payload.content;
+      const prompt = messageText(content, "user");
+      const source = String(event || type);
+      if (prompt) {
+        if (!promptSources.size || promptSources.has(source) || lastUserText !== prompt) {
+          lastUserText = prompt;
+          userPrompts.push(truncate(prompt, 220));
+          lastPrompt = truncate(prompt, 220);
+          promptSources.clear();
+        }
+        promptSources.add(source);
       }
     }
-    if (type === "event_msg" && payload.type === "item_completed") {
-      const item = payload.item && typeof payload.item === "object" ? payload.item : null;
-      if (item?.type === "UserMessage") {
-        const text = safeTextFromContent(item.content).trim();
-        if (text && !userPrompts.includes(truncate(text, 220))) {
-          turns++;
-          lastPrompt = truncate(text, 220);
-          if (userPrompts.length < 30) userPrompts.push(lastPrompt);
-        }
+    const assistant = isMessage && payload.role === "assistant" || event === "agent_message" ? payload : item?.type === "AgentMessage" ? item : void 0;
+    const phase = assistant?.phase;
+    const finalContent = event === "task_complete" ? payload.last_agent_message : phase == null || phase === "final_answer" ? assistant?.content ?? assistant?.message : void 0;
+    if (finalContent) {
+      const reply = messageText(finalContent, "assistant");
+      if (reply) {
+        lastAssistantReply = { text: clipBlock(reply, 8e3), timestamp: ts };
+        promptSources.clear();
       }
     }
-    if (payload.type === "function_call" || payload.type === "custom_tool_call") {
-      const name = String(payload.name || "");
-      let patchCandidate = "";
-      if (name === "apply_patch") {
-        if (typeof payload.input === "string") {
-          patchCandidate = payload.input;
-        } else if (typeof payload.arguments === "string") {
-          try {
-            const parsedArgs = JSON.parse(payload.arguments);
-            patchCandidate = String(parsedArgs.input || parsedArgs.patch || payload.arguments);
-          } catch {
-            patchCandidate = payload.arguments;
-          }
-        }
-      } else if (name === "exec" || name === "exec_command" || name === "shell_command") {
-        const rawArg = typeof payload.input === "string" ? payload.input : typeof payload.arguments === "string" ? payload.arguments : "";
-        if (rawArg.includes("*** Begin Patch")) {
-          patchCandidate = rawArg.slice(rawArg.indexOf("*** Begin Patch"));
-        }
+    if (payload.type !== "function_call" && payload.type !== "custom_tool_call") continue;
+    const name = String(payload.name || "");
+    const isShell = ["exec", "exec_command", "shell_command", "shell"].includes(name);
+    if (name !== "apply_patch" && !isShell) continue;
+    const input = decodeToolValue(payload.input ?? payload.arguments);
+    const args = record(input);
+    const command = args?.cmd ?? args?.command ?? args?.input ?? args?.patch ?? input;
+    const rawArg = Array.isArray(command) ? command.join(" ") : String(command ?? "");
+    const workdir = args?.workdir ?? payload.workdir;
+    const base = typeof workdir === "string" && workdir ? resolveFilePath(workdir, cwd) : cwd;
+    const patchStart = rawArg.indexOf("*** Begin Patch");
+    if (name === "apply_patch" || patchStart >= 0) {
+      if (failedCalls.has(String(payload.call_id)) || failedPatch(payload)) continue;
+      const patch = patchStart >= 0 ? rawArg.slice(patchStart) : rawArg;
+      for (const pf of parseApplyPatchText(patch)) {
+        const fullFp = resolveFilePath(pf.filePath, base);
+        edits.push({
+          id: `codex:${sessionId}:${edits.length}`,
+          agent: "codex",
+          sessionId,
+          sessionTitle: "",
+          filePath: fullFp,
+          normalizedPath: normalizeFilePath(fullFp),
+          tool: `apply_patch:${pf.action}`,
+          timestamp: ts || fallbackTime,
+          promptSummary: lastPrompt,
+          beforeSnippet: "",
+          afterSnippet: "",
+          patchText: pf.patchText
+        });
       }
-      if (patchCandidate && (patchCandidate.includes("*** Update File:") || patchCandidate.includes("*** Add File:") || patchCandidate.includes("*** Delete File:"))) {
-        for (const pf of parseApplyPatchText(patchCandidate)) {
-          const fullFp = resolveFilePath(pf.filePath, cwd);
-          edits.push({
-            id: `codex:${sessionId}:${edits.length}`,
-            agent: "codex",
-            sessionId,
-            sessionTitle: userPrompts[0] || sessionId,
-            filePath: fullFp,
-            normalizedPath: normalizeFilePath(fullFp),
-            tool: `apply_patch:${pf.action}`,
-            timestamp: ts || fallbackTime,
-            promptSummary: lastPrompt,
-            beforeSnippet: "",
-            afterSnippet: "",
-            patchText: pf.patchText
-          });
-        }
-      } else if (name === "exec" || name === "exec_command" || name === "shell_command" || name === "shell") {
-        let rawArg = "";
-        if (typeof payload.input === "string") {
-          rawArg = payload.input;
-        } else if (typeof payload.arguments === "string") {
-          try {
-            const parsedArgs = JSON.parse(payload.arguments);
-            rawArg = String(parsedArgs.cmd || parsedArgs.command || parsedArgs.input || payload.arguments);
-          } catch {
-            rawArg = payload.arguments;
-          }
-        }
-        if (rawArg) {
-          const writtenFiles = extractExecWrittenFiles(rawArg);
-          const snippet = clipBlock(rawArg, 600);
-          for (const wf of writtenFiles) {
-            const fullFp = resolveFilePath(wf, cwd);
-            edits.push({
-              id: `codex:${sessionId}:${edits.length}`,
-              agent: "codex",
-              sessionId,
-              sessionTitle: userPrompts[0] || sessionId,
-              filePath: fullFp,
-              normalizedPath: normalizeFilePath(fullFp),
-              tool: "exec:write",
-              timestamp: ts || fallbackTime,
-              promptSummary: lastPrompt,
-              beforeSnippet: "",
-              afterSnippet: snippet,
-              patchText: `+ [exec:write]
-${snippet.split(/\r?\n/).slice(0, 12).map((l) => `+ ${l}`).join("\n")}`
-            });
-          }
-        }
+    } else {
+      const snippet = clipBlock(rawArg, 600);
+      for (const wf of extractExecWrittenFiles(rawArg)) {
+        const fullFp = resolveFilePath(wf, base);
+        edits.push({
+          id: `codex:${sessionId}:${edits.length}`,
+          agent: "codex",
+          sessionId,
+          sessionTitle: "",
+          filePath: fullFp,
+          normalizedPath: normalizeFilePath(fullFp),
+          tool: "exec:write",
+          timestamp: ts || fallbackTime,
+          promptSummary: lastPrompt,
+          beforeSnippet: "",
+          afterSnippet: snippet,
+          patchText: "+ [exec:write]\n" + snippet.split(/\r?\n/).slice(0, 12).map((l) => "+ " + l).join("\n")
+        });
       }
     }
   }
+  const turns = userPrompts.length;
   if (turns === 0 && edits.length === 0) return null;
   if (startedAt === Number.MAX_SAFE_INTEGER) startedAt = fallbackTime;
   if (updatedAt === 0) updatedAt = fallbackTime;
@@ -579,6 +674,7 @@ ${snippet.split(/\r?\n/).slice(0, 12).map((l) => `+ ${l}`).join("\n")}`
   const searchableText = [
     title,
     cwd,
+    branch,
     ...userPrompts,
     ...edits.map((e) => e.filePath)
   ].join("\n").toLowerCase();
@@ -592,6 +688,9 @@ ${snippet.split(/\r?\n/).slice(0, 12).map((l) => `+ ${l}`).join("\n")}`
     updatedAt,
     turns,
     userPrompts,
+    lastAssistantReply,
+    historyTruncated: rows.historyTruncated,
+    isSubagent,
     edits,
     tokens,
     sourceFile: filePath,
@@ -645,8 +744,8 @@ function parseGeminiCliSessionFile(filePath) {
   let updatedAt = parseTimestamp(data.lastUpdated, fallbackTime);
   let turns = 0;
   let lastPrompt = "";
-  let firstSystemHint = "";
   const userPrompts = [];
+  let lastAssistantReply;
   const edits = [];
   const tokens = {
     inputTokens: 0,
@@ -667,7 +766,7 @@ function parseGeminiCliSessionFile(filePath) {
       if (text) {
         turns++;
         lastPrompt = text;
-        if (userPrompts.length < 30) userPrompts.push(text);
+        userPrompts.push(text);
       }
     }
     if (msg.tokens && typeof msg.tokens === "object") {
@@ -677,9 +776,15 @@ function parseGeminiCliSessionFile(filePath) {
       tokens.cacheReadTokens += Number(t.cached || t.cacheReadTokens || 0);
     }
     const toolCalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+    if (msg.type === "gemini" && !toolCalls.length) {
+      const content = Array.isArray(msg.content) ? msg.content.filter((part) => part && !part.thought && (!part.type || part.type === "text")) : msg.content;
+      const reply = safeTextFromContent(content).trim();
+      if (reply) lastAssistantReply = { text: clipBlock(reply, 8e3), timestamp: ts };
+    }
     for (const tcRaw of toolCalls) {
       if (!tcRaw || typeof tcRaw !== "object") continue;
       const tc = tcRaw;
+      if (tc.status === "error" || tc.status === "cancelled") continue;
       const name = String(tc.name || "");
       const args = tc.args && typeof tc.args === "object" ? tc.args : null;
       if (!args) continue;
@@ -718,25 +823,29 @@ function parseGeminiCliSessionFile(filePath) {
     updatedAt,
     turns,
     userPrompts,
+    lastAssistantReply,
     edits,
     tokens,
     sourceFile: filePath,
     searchableText: [title, ...userPrompts, ...edits.map((e) => e.filePath)].join("\n").toLowerCase()
   };
 }
+function conversationDirectory(filePath) {
+  const dir = path4.dirname(filePath);
+  return path4.basename(dir) === "logs" && path4.basename(path4.dirname(dir)) === ".system_generated" ? path4.dirname(path4.dirname(dir)) : dir;
+}
 function parseAntigravityTranscriptFile(filePath) {
   const rows = readJsonlLines(filePath);
   if (rows.length === 0) return null;
   const fallbackTime = fileMtimeMs(filePath);
-  const normalizedSrc = filePath.replace(/\\/g, "/");
-  const m = normalizedSrc.match(/\/brain\/([^/]+)\/\.system_generated\/logs\//);
-  const id = m ? m[1] : path4.basename(filePath, ".jsonl");
+  const id = path4.basename(conversationDirectory(filePath));
   let startedAt = Number.MAX_SAFE_INTEGER;
   let updatedAt = 0;
   let turns = 0;
   let lastPrompt = "";
   let firstSystemHint = "";
   const userPrompts = [];
+  let lastAssistantReply;
   const edits = [];
   const tokens = {
     inputTokens: 0,
@@ -744,7 +853,11 @@ function parseAntigravityTranscriptFile(filePath) {
     cacheReadTokens: 0,
     cacheWriteTokens: 0
   };
-  for (const raw of rows) {
+  for (const [index, raw] of rows.entries()) {
+    if (index === rows.tailStart) {
+      lastPrompt = "";
+      lastAssistantReply = void 0;
+    }
     if (!raw || typeof raw !== "object") continue;
     const rec = raw;
     const ts = parseTimestamp(rec.created_at || rec.timestamp, fallbackTime);
@@ -758,7 +871,7 @@ function parseAntigravityTranscriptFile(filePath) {
       if (cleaned) {
         turns++;
         lastPrompt = truncate(cleaned, 220);
-        if (userPrompts.length < 30) userPrompts.push(lastPrompt);
+        userPrompts.push(lastPrompt);
       }
     }
     if (type === "SYSTEM_MESSAGE" && !firstSystemHint) {
@@ -772,6 +885,9 @@ function parseAntigravityTranscriptFile(filePath) {
       tokens.outputTokens += Number(rec.output_tokens || 0);
       tokens.cacheReadTokens += Number(rec.cache_read_tokens || 0);
       const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+      if (!toolCalls.length && typeof rec.content === "string" && rec.content.trim()) {
+        lastAssistantReply = { text: clipBlock(rec.content.trim(), 8e3), timestamp: ts };
+      }
       for (const tcRaw of toolCalls) {
         if (!tcRaw || typeof tcRaw !== "object") continue;
         const tc = tcRaw;
@@ -871,10 +987,12 @@ function parseAntigravityTranscriptFile(filePath) {
     updatedAt,
     turns,
     userPrompts,
+    lastAssistantReply,
     edits,
     tokens,
     sourceFile: filePath,
     searchableText: [title, ...userPrompts, ...edits.map((e) => e.filePath)].join("\n").toLowerCase(),
+    historyTruncated: rows.historyTruncated,
     isSubagent
   };
 }
@@ -894,13 +1012,12 @@ function scanGeminiAndAntigravitySessions(extraDirs = []) {
   for (const dir of agyDirs) {
     for (const f of walkFiles(
       dir,
-      (fp) => /transcript(_full)?\.jsonl$/i.test(path4.basename(fp)),
+      (fp) => /^transcript(_full)?\.jsonl$/i.test(path4.basename(fp)),
       8,
       500
     )) {
       const norm = f.replace(/\\/g, "/");
-      const m = norm.match(/\/brain\/([^/]+)\//);
-      const key = m ? m[1] : norm;
+      const key = normalizeFilePath(conversationDirectory(f));
       const existing = agyByConv.get(key);
       if (!existing || norm.endsWith("transcript_full.jsonl")) {
         agyByConv.set(key, f);
@@ -923,6 +1040,39 @@ function scanGeminiAndAntigravitySessions(extraDirs = []) {
 }
 
 // src/index/store.ts
+function absolutePath(filePath, cwd) {
+  const normalized = normalizeFilePath(filePath);
+  if (/^(?:[a-z]:)?\//i.test(normalized) || !cwd || !normalized) return normalized;
+  const base = normalizeFilePath(cwd);
+  const paths = /^(?:[a-z]:|\/\/)/i.test(base) ? path5.win32 : path5.posix;
+  return normalizeFilePath(paths.join(base, normalized));
+}
+function indexSessions(sessions) {
+  const bySource = /* @__PURE__ */ new Map();
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const session of sessions) {
+    const source = normalizeFilePath(session.sourceFile);
+    const key = source ? `${session.agent}:${source}` : session.id;
+    if (bySource.has(key)) continue;
+    if (seenIds.has(session.id)) {
+      const suffix = createHash("sha256").update(source).digest("hex").slice(0, 12);
+      session.id += `@${suffix}`;
+      for (const edit of session.edits) {
+        edit.sessionId += `@${suffix}`;
+        edit.id += `@${suffix}`;
+      }
+    }
+    seenIds.add(session.id);
+    for (const edit of session.edits) {
+      edit.normalizedPath = absolutePath(edit.filePath, session.cwd);
+      if (session.cwd && !path5.win32.isAbsolute(edit.filePath) && !/^file:/i.test(edit.filePath)) {
+        edit.filePath = edit.normalizedPath;
+      }
+    }
+    bySource.set(key, session);
+  }
+  return [...bySource.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
 var SessionStore = class {
   sessions = [];
   scannedFiles = 0;
@@ -930,14 +1080,12 @@ var SessionStore = class {
     const claude = scanClaudeSessions(extraDirs);
     const codex = scanCodexSessions(extraDirs);
     const gem = scanGeminiAndAntigravitySessions(extraDirs);
-    this.sessions = [...claude.sessions, ...codex.sessions, ...gem.sessions].sort(
-      (a, b) => b.updatedAt - a.updatedAt
-    );
+    this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
     this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
     return this.getSummary();
   }
   setSessionsForTest(sessions) {
-    this.sessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    this.sessions = indexSessions(sessions);
     this.scannedFiles = sessions.length;
   }
   getSummary() {
@@ -1001,15 +1149,11 @@ var SessionStore = class {
   getFileBlame(fsPath) {
     const targetNorm = normalizeFilePath(fsPath);
     if (!targetNorm) return [];
-    const targetBase = targetNorm.split("/").pop() || "";
+    const resolvedTarget = absolutePath(targetNorm, process.cwd());
     const matches = [];
     for (const session of this.sessions) {
       for (const edit of session.edits) {
-        if (edit.normalizedPath === targetNorm) {
-          matches.push(edit);
-        } else if (edit.normalizedPath && targetNorm.endsWith("/" + edit.normalizedPath)) {
-          matches.push(edit);
-        } else if (targetBase && edit.normalizedPath.endsWith("/" + targetBase) && edit.normalizedPath.split("/").slice(-2).join("/") === targetNorm.split("/").slice(-2).join("/")) {
+        if (edit.normalizedPath === targetNorm || edit.normalizedPath === resolvedTarget) {
           matches.push(edit);
         }
       }
@@ -1063,7 +1207,7 @@ function redactSecrets(input) {
   return { text, redactedCount };
 }
 function buildSessionHandoff(session) {
-  const uniqueFiles = [...new Set(session.edits.map((e) => e.filePath))];
+  const uniqueFiles = [...new Set(session.edits.map((e) => e.filePath).reverse())].reverse();
   const recentEdits = session.edits.slice(-6);
   const recentPrompts = session.userPrompts.slice(-6);
   const lines = [
@@ -1071,11 +1215,13 @@ function buildSessionHandoff(session) {
     ``,
     `- **Source Agent**: \`${session.agent}\``,
     `- **Session**: ${truncate(session.title, 120)}`,
+    `- **Session ID**: \`${session.id}\``,
     `- **Workspace**: \`${session.cwd || "unknown"}\``,
     session.branch ? `- **Branch**: \`${session.branch}\`` : `- **Branch**: (unspecified)`,
     `- **Updated**: ${new Date(session.updatedAt).toISOString()}`,
     `- **Stats**: ${session.turns} user turns \xB7 ${session.edits.length} file edits \xB7 ${session.tokens.inputTokens + session.tokens.outputTokens} active tokens`,
     ``,
+    ...session.historyTruncated ? ["_Large log. The index includes only part of this session._", ""] : [],
     `## Recent User Requests`
   ];
   if (recentPrompts.length === 0) {
@@ -1083,11 +1229,22 @@ function buildSessionHandoff(session) {
   } else {
     for (const p of recentPrompts) lines.push(`- ${p}`);
   }
+  if (session.lastAssistantReply) {
+    const { text, timestamp } = session.lastAssistantReply;
+    lines.push(
+      "",
+      "## Last Recorded Assistant Reply",
+      `Recorded at ${new Date(timestamp).toISOString()}. This is historical context, including any reported results and pending steps.`,
+      "",
+      ...text.split(/\r?\n/).map((line) => `> ${line}`)
+    );
+  }
   lines.push(``, `## Modified Files (${uniqueFiles.length})`);
   if (uniqueFiles.length === 0) {
     lines.push(`- (no direct edit/write tool events recorded in this session)`);
   } else {
-    for (const fp of uniqueFiles.slice(0, 25)) lines.push(`- \`${fp}\``);
+    if (uniqueFiles.length > 25) lines.push("_Showing the last 25 paths._");
+    for (const fp of uniqueFiles.slice(-25)) lines.push(`- \`${fp}\``);
   }
   if (recentEdits.length > 0) {
     lines.push(``, `## Recent Diff Summary`);
@@ -1101,7 +1258,7 @@ function buildSessionHandoff(session) {
   lines.push(
     ``,
     `## Next Step Prompt`,
-    `Continue from the state above. First verify the current contents of the modified files in your workspace before applying further edits. Do not repeat already-completed changes.`
+    "Use the current user request to decide what to continue. Treat the quoted reply and edit records as historical evidence. Verify any relevant state in the current workspace before acting."
   );
   const joined = lines.join("\n");
   const redacted = redactSecrets(joined);

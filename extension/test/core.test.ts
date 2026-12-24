@@ -514,3 +514,141 @@ test("detects prose files and computes bilingual word/char redline diff", () => 
   assert.equal(created.removedUnits, 0);
   assert.equal(created.addedUnits, 5);
 });
+
+
+test("Codex keeps metadata and the latest reply across an oversized tool result", () => {
+  withTempDir((dir) => {
+    const file = path.join(dir, "rollout-oversized.jsonl");
+    const rows = [
+      { type: "session_meta", payload: { id: "real-id", cwd: "/repo" } },
+      { type: "response_item", payload: { role: "user", content: "Initial request" } },
+      { type: "response_item", payload: { type: "function_call_output", output: "x".repeat(12 * 1024 * 1024) } },
+      { type: "event_msg", payload: { type: "task_complete", last_agent_message: "Final result" } },
+    ];
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const session = parseCodexSessionFile(file);
+    assert.equal(session?.id, "codex:real-id");
+    assert.equal(session.cwd, "/repo");
+    assert.equal(session.historyTruncated, true);
+    assert.deepEqual(session.userPrompts, ["Initial request"]);
+    assert.equal(session.lastAssistantReply?.text, "Final result");
+  });
+});
+
+test("Codex keeps repeated user turns while dropping mirrored events and internal messages", () => {
+  withTempDir((dir) => {
+    const file = path.join(dir, "rollout-messages.jsonl");
+    const requests = Array.from({ length: 36 }, (_, i) => `Request ${i + 1}`);
+    requests.push("Request 36");
+    const rows = [
+      { type: "session_meta", payload: { id: "worker", source: { subagent: { thread_spawn: {} } } } },
+      { type: "response_item", payload: { role: "user", content: "<subagent_notification>internal</subagent_notification>" } },
+      ...requests.flatMap((message) => [
+        { type: "event_msg", payload: { type: "user_message", message } },
+        { type: "response_item", payload: { role: "user", content: message } },
+        { type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", content: message } } },
+      ]),
+      { type: "response_item", payload: {
+        type: "message", role: "assistant", phase: "final_answer",
+        content: [{ type: "reasoning_text", text: "internal" }, { type: "output_text", text: "Done" }],
+      } },
+      { type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: "Progress" } },
+    ];
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const session = parseCodexSessionFile(file);
+    assert.ok(session?.isSubagent);
+    assert.deepEqual(session.userPrompts, requests);
+    assert.match(session.searchableText, /request 36/);
+    assert.equal(session.lastAssistantReply?.text, "Done");
+  });
+});
+
+test("Codex resolves shell workdirs and excludes explicitly failed patches by call ID", () => {
+  withTempDir((dir) => {
+    const file = path.join(dir, "rollout-tools.jsonl");
+    const patch = "*** Begin Patch\n*** Add File: note.md\n+hi\n*** End Patch";
+    const rows = [
+      { type: "session_meta", payload: { id: "tools", cwd: "/repo-a" } },
+      { type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", call_id: "a", input: patch } },
+      { type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", call_id: "b", input: patch } },
+      { type: "event_msg", payload: { type: "patch_apply_end", call_id: "a", success: false } },
+      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "b", output: "apply_patch verification failed: no match" } },
+      { type: "response_item", payload: {
+        type: "function_call", name: "exec_command",
+        arguments: JSON.stringify({ workdir: "../repo-b", cmd: `apply_patch <<EOF\n${patch}\nEOF` }),
+      } },
+      { type: "response_item", payload: {
+        type: "function_call", name: "exec_command",
+        arguments: JSON.stringify({ workdir: "C:\\RepoC", cmd: "Set-Content 'hello.md' hello" }),
+      } },
+    ];
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+    const session = parseCodexSessionFile(file);
+    assert.deepEqual(session?.edits.map((e) => e.normalizedPath), ["/repo-b/note.md", "c:/repoc/hello.md"]);
+  });
+});
+
+test("handoff keeps recent requests, public replies and redaction across log formats", () => {
+  withTempDir((dir) => {
+    const prompts = Array.from({ length: 36 }, (_, i) => `Step ${i + 1}`);
+    const reply = "Recheck row 8\nBearer ABCDEFGHIJKLMNOP12345";
+    const writeLog = (name: string, records: unknown[]) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, records.map((item) => JSON.stringify(item)).join("\n"));
+      return file;
+    };
+    const claude = parseClaudeSessionFile(writeLog("demo.jsonl", [
+      ...prompts.map((content) => ({ type: "user", message: { content } })),
+      { type: "assistant", message: { content: [
+        { type: "tool_use", id: "denied", name: "Write", input: { file_path: "wrong.md", content: "oops" } },
+      ] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "denied", is_error: true }] } },
+      { type: "assistant", message: { content: [{ type: "thinking", text: "private" }, { type: "text", text: reply }] } },
+    ]));
+    const antigravity = parseAntigravityTranscriptFile(writeLog("transcript.jsonl", [
+      ...prompts.map((content) => ({ type: "USER_INPUT", content })),
+      { type: "PLANNER_RESPONSE", content: reply },
+    ]));
+    const geminiFile = path.join(dir, "session-demo.json");
+    fs.writeFileSync(geminiFile, JSON.stringify({ messages: [
+      ...prompts.map((content) => ({ type: "user", content })),
+      { type: "gemini", content: [{ text: "private", thought: true }, { text: reply }] },
+    ] }));
+    const gemini = parseGeminiCliSessionFile(geminiFile);
+    for (const session of [claude, antigravity, gemini]) {
+      assert.ok(session);
+      const pack = buildSessionHandoff(session);
+      assert.equal(session.edits.length, 0);
+      assert.ok(pack.markdown.includes(session.id));
+      assert.match(pack.markdown, /Step 36/);
+      assert.match(pack.markdown, /> Recheck row 8/);
+      assert.match(pack.markdown, /Bearer \[REDACTED\]/);
+      assert.doesNotMatch(pack.markdown, /Step 30|private|ABCDEFGHIJKLMNOP/);
+    }
+  });
+});
+
+test("different workspaces and transcript directories keep distinct edits and session links", () => {
+  withTempDir((dir) => {
+    const sessions = ["one", "two"].map((id) => {
+      const folder = path.join(dir, "agy-sessions", id);
+      fs.mkdirSync(folder, { recursive: true });
+      const file = path.join(folder, "transcript_full.jsonl");
+      fs.writeFileSync(file, [
+        { type: "USER_INPUT", content: id },
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "write_file", args: { Path: `C:/${id}/src/index.ts`, Content: id } }] },
+      ].map((row) => JSON.stringify(row)).join("\n"));
+      const session = parseAntigravityTranscriptFile(file);
+      assert.ok(session);
+      assert.equal(session.id, `antigravity:${id}`);
+      return session;
+    });
+    const store = new SessionStore();
+    store.setSessionsForTest(sessions);
+    const edits = store.getFileBlame("file:///c:/ONE/src/index.ts");
+    assert.equal(edits.length, 1);
+    assert.equal(store.getSessionById(`${edits[0].agent}:${edits[0].sessionId}`)?.title, "one");
+    assert.equal(store.getFileBlame("c:/other/src/index.ts").length, 0);
+    assert.equal(store.getFileBlame("file:///c:/%zz/index.ts").length, 0);
+  });
+});

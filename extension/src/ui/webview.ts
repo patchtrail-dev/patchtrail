@@ -10,6 +10,8 @@ export class DashboardPanel {
   private static current: DashboardPanel | undefined;
   private readonly panel: vscode.WebviewPanel;
   private disposed = false;
+  private ready = false;
+  private initialSelection?: { sessionId?: string; filePath?: string };
 
   public static createOrShow(
     store: SessionStore,
@@ -41,7 +43,7 @@ export class DashboardPanel {
       statusProvider,
       onLicenseChanged
     );
-    DashboardPanel.current.pushState(initial);
+    DashboardPanel.current.initialSelection = initial;
   }
 
   private constructor(
@@ -52,14 +54,17 @@ export class DashboardPanel {
     private readonly onLicenseChanged: () => Promise<void>
   ) {
     this.panel = panel;
-    this.panel.webview.html = this.getHtml();
     this.panel.onDidDispose(() => {
       this.disposed = true;
       DashboardPanel.current = undefined;
     });
     this.panel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || typeof msg !== "object") return;
-      if (msg.type === "query") {
+      if (msg.type === "ready") {
+        this.ready = true;
+        this.pushState(this.initialSelection);
+        this.initialSelection = undefined;
+      } else if (msg.type === "query") {
         this.sendQueryResults(
           String(msg.query || ""),
           msg.agent || "all",
@@ -110,10 +115,15 @@ export class DashboardPanel {
         }
       }
     });
+    this.panel.webview.html = this.getHtml();
   }
 
   public pushState(initial?: { sessionId?: string; filePath?: string }): void {
     if (this.disposed) return;
+    if (!this.ready) {
+      this.initialSelection = initial;
+      return;
+    }
     const status = this.statusProvider();
     const { visible, filteredSubagents, filteredNoise } =
       this.store.getVisibleSessions({
@@ -121,6 +131,9 @@ export class DashboardPanel {
         includeNoise: false,
       });
     const summary = this.store.getSummary();
+    const sessions = visible.slice(0, 150);
+    const target = initial?.sessionId && this.store.getSessionById(initial.sessionId);
+    if (target && !sessions.includes(target)) sessions.unshift(target);
     this.panel.webview.postMessage({
       type: "state",
       status,
@@ -129,7 +142,7 @@ export class DashboardPanel {
       filteredNoise,
       initialSessionId: initial?.sessionId || "",
       initialFilePath: initial?.filePath || "",
-      sessions: visible.slice(0, 150).map((s) => this.serializeSession(s, status.isPro)),
+      sessions: sessions.map((s) => this.serializeSession(s, status.isPro)),
     });
   }
 
@@ -163,8 +176,10 @@ export class DashboardPanel {
       turns: s.turns,
       isSubagent: Boolean(s.isSubagent),
       tokens: isPro ? s.tokens.inputTokens + s.tokens.outputTokens : null,
-      userPrompts: s.userPrompts.slice(0, 12),
-      edits: s.edits.slice(0, 30).map((e) => {
+      userPrompts: s.userPrompts.slice(-12),
+      totalEdits: s.edits.length,
+      historyTruncated: s.historyTruncated,
+      edits: s.edits.slice(-30).map((e) => {
         const pair = extractBeforeAfter(e.beforeSnippet, e.afterSnippet, e.patchText);
         return {
           id: e.id,
@@ -368,7 +383,7 @@ export class DashboardPanel {
           + '<div class="item-title">' + esc(s.title) + '</div>'
           + '<div class="meta">'
           + '<span class="badge">' + esc(s.agent) + '</span>'
-          + '<span>' + s.edits.length + ' edits</span>'
+          + '<span>' + s.totalEdits + ' edits</span>'
           + '<span>' + new Date(s.updatedAt).toLocaleDateString() + '</span>'
           + '</div></div>';
       }
@@ -400,13 +415,14 @@ export class DashboardPanel {
       + '<button class="primary" id="handoffBtn">Copy Session Handoff</button>'
       + '</div></div>';
 
+    if (s.historyTruncated) html += '<div class="banner">Large log. Only part of its history was indexed.</div>';
     if (s.userPrompts.length) {
       html += '<div class="card"><strong>Recent Prompts</strong><ul style="padding-left:18px;margin:8px 0 0;">';
       for (const p of s.userPrompts) html += '<li style="margin-bottom:4px;">' + esc(p) + '</li>';
       html += '</ul></div>';
     }
 
-    html += '<div class="card"><strong>File Edits (' + s.edits.length + ')</strong>';
+    html += '<div class="card"><strong>File Edits (' + (s.totalEdits > s.edits.length ? 'latest ' + s.edits.length + ' of ' : '') + s.totalEdits + ')</strong>';
     if (!s.edits.length) {
       html += '<div class="meta" style="margin-top:8px;">No direct file edit/write events recorded.</div>';
     } else {
@@ -494,6 +510,7 @@ export class DashboardPanel {
       renderDetail();
     }
   });
+  vscode.postMessage({ type: "ready" });
 </script>
 </body>
 </html>`;

@@ -2,7 +2,6 @@ import * as vscode from "vscode";
 import { buildFileHandoff } from "./handoff/builder";
 import { SessionStore } from "./index/store";
 import { LicenseClient } from "./license/client";
-import { LicenseStatus } from "./types";
 import { FileBlameProvider, SessionsProvider } from "./ui/treeProviders";
 import { DashboardPanel } from "./ui/webview";
 
@@ -10,7 +9,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const store = new SessionStore();
   const licenseClient = new LicenseClient(context.secrets);
 
-  let licenseStatus: LicenseStatus = await licenseClient.getStatus(false);
+  await licenseClient.getStatus();
 
   const loadIndex = () => {
     const extraDirs =
@@ -52,11 +51,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         DashboardPanel.createOrShow(
           store,
           licenseClient,
-          () => licenseStatus,
-          async () => {
-            licenseStatus = await licenseClient.getStatus(false);
-            refreshViews();
-          },
+          () => licenseClient.status,
+          async () => refreshViews(),
           initial
         );
       }
@@ -71,9 +67,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.commands.executeCommand("patchtrail.fileBlameView.focus");
     }),
     vscode.commands.registerCommand("patchtrail.generateHandoff", async () => {
-      if (!licenseStatus.isPro) {
+      if (!licenseClient.status.isPro) {
         vscode.window.showInformationMessage(
-          "One-click redacted Handoff Pack is a Pro feature ($14 early bird)."
+          "File handoff requires Pro. To copy a single session for free, open Timeline & Search."
         );
         await vscode.commands.executeCommand("patchtrail.manageLicense");
         return;
@@ -103,7 +99,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       });
       if (!key) return;
       try {
-        licenseStatus = await licenseClient.activate(key);
+        const licenseStatus = await licenseClient.activate(key);
         refreshViews();
         vscode.window.showInformationMessage(`PatchTrail Pro activated (${licenseStatus.maskedKey}).`);
       } catch (err) {
@@ -113,32 +109,54 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand("patchtrail.deactivateLicense", async () => {
-      await licenseClient.deactivate();
-      licenseStatus = await licenseClient.getStatus(false);
-      refreshViews();
-      vscode.window.showInformationMessage("Current device deactivated. Reverted to Free tier.");
+      try {
+        const released = await licenseClient.deactivate();
+        refreshViews();
+        vscode.window.showInformationMessage(
+          released
+            ? "Current device deactivated. Reverted to Free tier."
+            : "No device activation is stored."
+        );
+      } catch (err) {
+        vscode.window.showErrorMessage(
+          `Deactivation failed: ${err instanceof Error ? err.message : String(err)} ` +
+          "Your saved license was kept. Retry from License Status & Upgrade."
+        );
+      }
     }),
     vscode.commands.registerCommand("patchtrail.manageLicense", async () => {
+      const licenseStatus = licenseClient.status;
+      const choices: vscode.QuickPickItem[] = [];
+      if (licenseStatus.maskedKey) {
+        choices.push(
+          { label: "Status", description: `${licenseStatus.reason} (${licenseStatus.maskedKey})` },
+          { label: "Revalidate License", description: "Check status online now" },
+          { label: "Deactivate Device", description: "Free up this activation slot" }
+        );
+      }
+      if (!licenseStatus.isPro) {
+        choices.push(
+          { label: "Activate License Key", description: "Unlock file handoff packs and token stats" },
+          { label: "Buy Pro (One-Time)", description: "Open external checkout page" }
+        );
+      }
       const pick = await vscode.window.showQuickPick(
-        licenseStatus.isPro
-          ? [
-              { label: "Status", description: `${licenseStatus.reason} (${licenseStatus.maskedKey || ""})` },
-              { label: "Revalidate License", description: "Check status online now" },
-              { label: "Deactivate Device", description: "Free up this activation slot" },
-            ]
-          : [
-              { label: "Activate License Key", description: "Unlock unlimited history, AI Blame, search & Handoff" },
-              { label: "Buy Pro (One-Time)", description: "Open external checkout page" },
-            ],
+        choices,
         { placeHolder: licenseStatus.reason }
       );
       if (!pick) return;
       if (pick.label === "Activate License Key") {
         await vscode.commands.executeCommand("patchtrail.activateLicense");
       } else if (pick.label === "Revalidate License") {
-        licenseStatus = await licenseClient.getStatus(true);
-        refreshViews();
-        vscode.window.showInformationMessage(licenseStatus.reason);
+        try {
+          const updated = await licenseClient.getStatus(true);
+          refreshViews();
+          vscode.window.showInformationMessage(updated.reason);
+        } catch (err) {
+          vscode.window.showErrorMessage(
+            `Revalidation failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       } else if (pick.label === "Deactivate Device") {
         await vscode.commands.executeCommand("patchtrail.deactivateLicense");
       } else if (pick.label === "Buy Pro (One-Time)") {
@@ -149,11 +167,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  // Silent non-blocking revalidation only if a paid license key exists
-  if (await licenseClient.readRecord()) {
-    void licenseClient.getStatus(true).then((updated) => {
-      licenseStatus = updated;
-      refreshViews();
+  // Refresh a saved license in the background without delaying local history.
+  if (licenseClient.status.maskedKey) {
+    void licenseClient.getStatus(true).then(refreshViews, () => {
+      // Keep using the cached entitlement if SecretStorage is unavailable.
     });
   }
 }

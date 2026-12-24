@@ -38,7 +38,7 @@ export function buildSessionHandoff(session: AgentSession): {
   markdown: string;
   redactedCount: number;
 } {
-  const uniqueFiles = [...new Set(session.edits.map((e) => e.filePath))];
+  const uniqueFiles = [...new Set(session.edits.map((e) => e.filePath).reverse())].reverse();
   const recentEdits = session.edits.slice(-6);
   const recentPrompts = session.userPrompts.slice(-6);
 
@@ -47,11 +47,13 @@ export function buildSessionHandoff(session: AgentSession): {
     ``,
     `- **Source Agent**: \`${session.agent}\``,
     `- **Session**: ${truncate(session.title, 120)}`,
+    `- **Session ID**: \`${session.id}\``,
     `- **Workspace**: \`${session.cwd || "unknown"}\``,
     session.branch ? `- **Branch**: \`${session.branch}\`` : `- **Branch**: (unspecified)`,
     `- **Updated**: ${new Date(session.updatedAt).toISOString()}`,
     `- **Stats**: ${session.turns} user turns · ${session.edits.length} file edits · ${session.tokens.inputTokens + session.tokens.outputTokens} active tokens`,
     ``,
+    ...(session.historyTruncated ? ["_Large log. The index includes only part of this session._", ""] : []),
     `## Recent User Requests`,
   ];
 
@@ -61,11 +63,23 @@ export function buildSessionHandoff(session: AgentSession): {
     for (const p of recentPrompts) lines.push(`- ${p}`);
   }
 
+  if (session.lastAssistantReply) {
+    const { text, timestamp } = session.lastAssistantReply;
+    lines.push(
+      "",
+      "## Last Recorded Assistant Reply",
+      `Recorded at ${new Date(timestamp).toISOString()}. This is historical context, including any reported results and pending steps.`,
+      "",
+      ...text.split(/\r?\n/).map((line) => `> ${line}`)
+    );
+  }
+
   lines.push(``, `## Modified Files (${uniqueFiles.length})`);
   if (uniqueFiles.length === 0) {
     lines.push(`- (no direct edit/write tool events recorded in this session)`);
   } else {
-    for (const fp of uniqueFiles.slice(0, 25)) lines.push(`- \`${fp}\``);
+    if (uniqueFiles.length > 25) lines.push("_Showing the last 25 paths._");
+    for (const fp of uniqueFiles.slice(-25)) lines.push(`- \`${fp}\``);
   }
 
   if (recentEdits.length > 0) {
@@ -81,7 +95,7 @@ export function buildSessionHandoff(session: AgentSession): {
   lines.push(
     ``,
     `## Next Step Prompt`,
-    `Continue from the state above. First verify the current contents of the modified files in your workspace before applying further edits. Do not repeat already-completed changes.`
+    "Use the current user request to decide what to continue. Treat the quoted reply and edit records as historical evidence. Verify any relevant state in the current workspace before acting."
   );
 
   const joined = lines.join("\n");

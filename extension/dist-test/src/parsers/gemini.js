@@ -72,8 +72,8 @@ function parseGeminiCliSessionFile(filePath) {
     let updatedAt = (0, utils_1.parseTimestamp)(data.lastUpdated, fallbackTime);
     let turns = 0;
     let lastPrompt = "";
-    let firstSystemHint = "";
     const userPrompts = [];
+    let lastAssistantReply;
     const edits = [];
     const tokens = {
         inputTokens: 0,
@@ -95,8 +95,7 @@ function parseGeminiCliSessionFile(filePath) {
             if (text) {
                 turns++;
                 lastPrompt = text;
-                if (userPrompts.length < 30)
-                    userPrompts.push(text);
+                userPrompts.push(text);
             }
         }
         if (msg.tokens && typeof msg.tokens === "object") {
@@ -106,10 +105,20 @@ function parseGeminiCliSessionFile(filePath) {
             tokens.cacheReadTokens += Number(t.cached || t.cacheReadTokens || 0);
         }
         const toolCalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
+        if (msg.type === "gemini" && !toolCalls.length) {
+            const content = Array.isArray(msg.content)
+                ? msg.content.filter((part) => part && !part.thought && (!part.type || part.type === "text"))
+                : msg.content;
+            const reply = (0, utils_1.safeTextFromContent)(content).trim();
+            if (reply)
+                lastAssistantReply = { text: (0, utils_1.clipBlock)(reply, 8000), timestamp: ts };
+        }
         for (const tcRaw of toolCalls) {
             if (!tcRaw || typeof tcRaw !== "object")
                 continue;
             const tc = tcRaw;
+            if (tc.status === "error" || tc.status === "cancelled")
+                continue;
             const name = String(tc.name || "");
             const args = tc.args && typeof tc.args === "object"
                 ? tc.args
@@ -154,27 +163,32 @@ function parseGeminiCliSessionFile(filePath) {
         updatedAt,
         turns,
         userPrompts,
+        lastAssistantReply,
         edits,
         tokens,
         sourceFile: filePath,
         searchableText: [title, ...userPrompts, ...edits.map((e) => e.filePath)].join("\n").toLowerCase(),
     };
 }
+function conversationDirectory(filePath) {
+    const dir = path.dirname(filePath);
+    return path.basename(dir) === "logs" && path.basename(path.dirname(dir)) === ".system_generated"
+        ? path.dirname(path.dirname(dir))
+        : dir;
+}
 function parseAntigravityTranscriptFile(filePath) {
     const rows = (0, utils_1.readJsonlLines)(filePath);
     if (rows.length === 0)
         return null;
     const fallbackTime = (0, utils_1.fileMtimeMs)(filePath);
-    // Extract brain conversation ID from .../brain/<id>/.system_generated/logs/transcript*.jsonl
-    const normalizedSrc = filePath.replace(/\\/g, "/");
-    const m = normalizedSrc.match(/\/brain\/([^/]+)\/\.system_generated\/logs\//);
-    const id = m ? m[1] : path.basename(filePath, ".jsonl");
+    const id = path.basename(conversationDirectory(filePath));
     let startedAt = Number.MAX_SAFE_INTEGER;
     let updatedAt = 0;
     let turns = 0;
     let lastPrompt = "";
     let firstSystemHint = "";
     const userPrompts = [];
+    let lastAssistantReply;
     const edits = [];
     const tokens = {
         inputTokens: 0,
@@ -182,7 +196,11 @@ function parseAntigravityTranscriptFile(filePath) {
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
     };
-    for (const raw of rows) {
+    for (const [index, raw] of rows.entries()) {
+        if (index === rows.tailStart) {
+            lastPrompt = "";
+            lastAssistantReply = undefined;
+        }
         if (!raw || typeof raw !== "object")
             continue;
         const rec = raw;
@@ -197,8 +215,7 @@ function parseAntigravityTranscriptFile(filePath) {
             if (cleaned) {
                 turns++;
                 lastPrompt = (0, utils_1.truncate)(cleaned, 220);
-                if (userPrompts.length < 30)
-                    userPrompts.push(lastPrompt);
+                userPrompts.push(lastPrompt);
             }
         }
         if (type === "SYSTEM_MESSAGE" && !firstSystemHint) {
@@ -216,6 +233,9 @@ function parseAntigravityTranscriptFile(filePath) {
             tokens.outputTokens += Number(rec.output_tokens || 0);
             tokens.cacheReadTokens += Number(rec.cache_read_tokens || 0);
             const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+            if (!toolCalls.length && typeof rec.content === "string" && rec.content.trim()) {
+                lastAssistantReply = { text: (0, utils_1.clipBlock)(rec.content.trim(), 8000), timestamp: ts };
+            }
             for (const tcRaw of toolCalls) {
                 if (!tcRaw || typeof tcRaw !== "object")
                     continue;
@@ -329,10 +349,12 @@ function parseAntigravityTranscriptFile(filePath) {
         updatedAt,
         turns,
         userPrompts,
+        lastAssistantReply,
         edits,
         tokens,
         sourceFile: filePath,
         searchableText: [title, ...userPrompts, ...edits.map((e) => e.filePath)].join("\n").toLowerCase(),
+        historyTruncated: rows.historyTruncated,
         isSubagent,
     };
 }
@@ -347,10 +369,9 @@ function scanGeminiAndAntigravitySessions(extraDirs = []) {
     const agyDirs = [...defaultAntigravityDirs(), ...extraDirs];
     const agyByConv = new Map();
     for (const dir of agyDirs) {
-        for (const f of (0, utils_1.walkFiles)(dir, (fp) => /transcript(_full)?\.jsonl$/i.test(path.basename(fp)), 8, 500)) {
+        for (const f of (0, utils_1.walkFiles)(dir, (fp) => /^transcript(_full)?\.jsonl$/i.test(path.basename(fp)), 8, 500)) {
             const norm = f.replace(/\\/g, "/");
-            const m = norm.match(/\/brain\/([^/]+)\//);
-            const key = m ? m[1] : norm;
+            const key = (0, utils_1.normalizeFilePath)(conversationDirectory(f));
             const existing = agyByConv.get(key);
             // Prefer transcript_full.jsonl over compact transcript.jsonl to capture tool_calls args
             if (!existing || norm.endsWith("transcript_full.jsonl")) {

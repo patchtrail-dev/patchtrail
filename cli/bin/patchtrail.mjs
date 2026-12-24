@@ -12,17 +12,8 @@ import {
 
 const VALID_AGENTS = new Set(["all", "claude", "codex", "gemini", "antigravity"]);
 
-function readVersion() {
-  try {
-    const pkgPath = new URL("../package.json", import.meta.url);
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-    return String(pkg.version || "0.1.1");
-  } catch {
-    return "0.1.1";
-  }
-}
-
-const VERSION = readVersion();
+const packageUrl = new URL("../package.json", import.meta.url);
+const VERSION = JSON.parse(fs.readFileSync(packageUrl, "utf8")).version;
 
 function printHelp() {
   const help = `patchtrail v${VERSION} — Read-only cross-agent AI Blame, Prose Diff & Handoff CLI
@@ -159,10 +150,12 @@ function parseArgs(argv) {
         flags.latest = true;
         break;
       case "--session":
-        flags.session = needValue();
+        flags.session = needValue().trim();
+        if (!flags.session) fail(`--session cannot be empty.`);
         break;
       case "--file":
         flags.file = needValue();
+        if (!flags.file.trim()) fail(`--file cannot be empty.`);
         break;
       case "--extra-dir": {
         const dir = needValue().trim();

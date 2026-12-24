@@ -84,15 +84,17 @@ function parseApplyPatchText(patchText) {
     return results;
 }
 function resolveFilePath(fp, cwd) {
-    if (!fp)
+    if (!fp || !cwd || path.win32.isAbsolute(fp) || /^file:\//i.test(fp))
         return fp;
-    if (/^[A-Za-z]:[\\/]/.test(fp) || fp.startsWith("/"))
-        return fp;
-    return cwd ? path.join(cwd, fp) : fp;
+    if (/^file:\//i.test(cwd))
+        cwd = (0, utils_1.normalizeFilePath)(cwd);
+    const paths = /^[a-z]:[\\/]|^[\\/]{2}/i.test(cwd) ? path.win32 : path.posix;
+    return paths.join(cwd, fp);
 }
 function cleanExtractedPath(raw) {
     let s = raw.trim().replace(/^['"`]+|['"`]+$/g, "");
-    s = s.replace(/\\\\/g, "\\");
+    if (!s.startsWith("\\\\") || s.startsWith("\\\\\\\\"))
+        s = s.replace(/\\\\/g, "\\");
     // Reject obvious non-file tokens, URLs, or template placeholders
     if (!s ||
         s.length < 3 ||
@@ -135,6 +137,47 @@ function extractExecWrittenFiles(raw) {
     }
     return [...found];
 }
+function record(value) {
+    return value && typeof value === "object" ? value : undefined;
+}
+function messageText(content, role) {
+    const textType = role === "user" ? "input_text" : "output_text";
+    const parts = Array.isArray(content) ? content : [content];
+    const visible = parts.filter((part) => {
+        const type = String(record(part)?.type || "text").toLowerCase();
+        return type === textType || type === "text";
+    });
+    if (role === "assistant")
+        return (0, utils_1.safeTextFromContent)(visible).trim();
+    return visible.map((part) => {
+        const text = (0, utils_1.safeTextFromContent)([part]).trim();
+        if (/^# AGENTS\.md\b/i.test(text) || /^Message Type: (?:NEW_TASK|MESSAGE|FINAL_ANSWER)\s+Task name:/i.test(text))
+            return "";
+        return text.replace(/^(?:<(environment_context|permissions instructions|codex_internal_context|subagent_notification|turn_aborted|collaboration_mode|model_switch|skill|system-reminder)\b[^>]*>[\s\S]*?(?:<\/\1>|$)\s*)+/i, "").trim();
+    }).filter(Boolean).join("\n");
+}
+function decodeToolValue(value) {
+    if (typeof value === "string" && value.trimStart().startsWith("{")) {
+        try {
+            return JSON.parse(value);
+        }
+        catch {
+            // A raw shell command may also start with a brace.
+        }
+    }
+    return value;
+}
+function failedPatch(payload) {
+    if (payload.success === false || payload.is_error === true || /^(failed|error|cancelled|canceled|declined)$/i.test(String(payload.status)))
+        return true;
+    const output = decodeToolValue(payload.output);
+    const result = record(output);
+    const exitCode = record(result?.metadata)?.exit_code ?? result?.exit_code;
+    if (result?.success === false || (typeof exitCode === "number" && exitCode !== 0))
+        return true;
+    const message = String(result?.output ?? output ?? "").trim();
+    return /^(?:apply_patch (?:verification )?failed|failed to (?:find expected lines|read file|apply patch)|patch (?:rejected|failed)|error:)/i.test(message);
+}
 function parseCodexSessionFile(filePath) {
     const rows = (0, utils_1.readJsonlLines)(filePath);
     if (rows.length === 0)
@@ -142,12 +185,15 @@ function parseCodexSessionFile(filePath) {
     const fallbackTime = (0, utils_1.fileMtimeMs)(filePath);
     let sessionId = path.basename(filePath, ".jsonl");
     let cwd = "";
-    const branch = "";
+    let branch = "";
+    let isSubagent = false;
     let startedAt = Number.MAX_SAFE_INTEGER;
     let updatedAt = 0;
-    let turns = 0;
+    let lastUserText = "";
+    const promptSources = new Set();
     let lastPrompt = "";
     const userPrompts = [];
+    let lastAssistantReply;
     const edits = [];
     const tokens = {
         inputTokens: 0,
@@ -156,19 +202,33 @@ function parseCodexSessionFile(filePath) {
         cacheWriteTokens: 0,
     };
     let seenTokenRecord = false;
-    for (const raw of rows) {
-        if (!raw || typeof raw !== "object")
+    const failedCalls = new Set();
+    for (const row of rows) {
+        const payload = record(record(row)?.payload);
+        if (!payload || typeof payload.call_id !== "string")
             continue;
-        const rec = raw;
+        if (payload.type === "patch_apply_end" || payload.type === "custom_tool_call_output" || payload.type === "function_call_output") {
+            if (failedPatch(payload))
+                failedCalls.add(payload.call_id);
+        }
+    }
+    for (const [index, raw] of rows.entries()) {
+        if (index === rows.tailStart) {
+            // Never attribute edits in the tail to a request before the unread gap.
+            lastPrompt = "";
+            lastAssistantReply = undefined;
+            promptSources.clear();
+        }
+        const rec = record(raw);
+        if (!rec)
+            continue;
         const ts = (0, utils_1.parseTimestamp)(rec.timestamp, fallbackTime);
         if (ts > 0) {
             startedAt = Math.min(startedAt, ts);
             updatedAt = Math.max(updatedAt, ts);
         }
         const type = String(rec.type || "");
-        const payload = rec.payload && typeof rec.payload === "object"
-            ? rec.payload
-            : null;
+        const payload = record(rec.payload);
         if (!payload)
             continue;
         if (type === "session_meta") {
@@ -179,6 +239,10 @@ function parseCodexSessionFile(filePath) {
             }
             if (typeof payload.cwd === "string")
                 cwd = payload.cwd;
+            const gitBranch = record(payload.git)?.branch ?? payload.branch;
+            if (typeof gitBranch === "string")
+                branch = gitBranch;
+            isSubagent = payload.source === "subagent" || Boolean(record(payload.source)?.subagent);
             const metaTs = (0, utils_1.parseTimestamp)(payload.timestamp, 0);
             if (metaTs > 0) {
                 startedAt = Math.min(startedAt, metaTs);
@@ -209,118 +273,99 @@ function parseCodexSessionFile(filePath) {
                 tokens.cacheReadTokens = Math.max(tokens.cacheReadTokens, Number(total.cached_input_tokens || 0));
             }
         }
-        if (type === "response_item" && payload.role === "user") {
-            const text = (0, utils_1.safeTextFromContent)(payload.content).trim();
-            if (text &&
-                !text.startsWith("# AGENTS.md") &&
-                !text.startsWith("<environment_context>") &&
-                !text.startsWith("<permissions instructions>")) {
-                turns++;
-                lastPrompt = (0, utils_1.truncate)(text, 220);
-                if (userPrompts.length < 30)
-                    userPrompts.push(lastPrompt);
+        if (type === "turn_context" && typeof payload.cwd === "string")
+            cwd = payload.cwd;
+        const event = type === "event_msg" ? payload.type : undefined;
+        const item = event === "item_completed" ? record(payload.item) : undefined;
+        const isMessage = type === "response_item" && (payload.type === "message" || !payload.type);
+        if (event === "task_started" || event === "turn_started")
+            promptSources.clear();
+        if ((isMessage && payload.role === "user") || event === "user_message" || item?.type === "UserMessage") {
+            const content = item?.content ?? payload.message ?? payload.content;
+            const prompt = messageText(content, "user");
+            const source = String(event || type);
+            // Codex may mirror one request across several record formats. A repeated
+            // request in the same format is a real new turn, even if the text matches.
+            if (prompt) {
+                if (!promptSources.size || promptSources.has(source) || lastUserText !== prompt) {
+                    lastUserText = prompt;
+                    userPrompts.push((0, utils_1.truncate)(prompt, 220));
+                    lastPrompt = (0, utils_1.truncate)(prompt, 220);
+                    promptSources.clear();
+                }
+                promptSources.add(source);
             }
         }
-        if (type === "event_msg" && payload.type === "item_completed") {
-            const item = payload.item && typeof payload.item === "object"
-                ? payload.item
-                : null;
-            if (item?.type === "UserMessage") {
-                const text = (0, utils_1.safeTextFromContent)(item.content).trim();
-                if (text && !userPrompts.includes((0, utils_1.truncate)(text, 220))) {
-                    turns++;
-                    lastPrompt = (0, utils_1.truncate)(text, 220);
-                    if (userPrompts.length < 30)
-                        userPrompts.push(lastPrompt);
-                }
+        const assistant = (isMessage && payload.role === "assistant") || event === "agent_message"
+            ? payload
+            : item?.type === "AgentMessage" ? item : undefined;
+        const phase = assistant?.phase;
+        const finalContent = event === "task_complete" ? payload.last_agent_message
+            : phase == null || phase === "final_answer" ? assistant?.content ?? assistant?.message : undefined;
+        if (finalContent) {
+            const reply = messageText(finalContent, "assistant");
+            if (reply) {
+                lastAssistantReply = { text: (0, utils_1.clipBlock)(reply, 8000), timestamp: ts };
+                promptSources.clear();
             }
         }
-        // Parse apply_patch from function_call / custom_tool_call
-        if (payload.type === "function_call" ||
-            payload.type === "custom_tool_call") {
-            const name = String(payload.name || "");
-            let patchCandidate = "";
-            if (name === "apply_patch") {
-                if (typeof payload.input === "string") {
-                    patchCandidate = payload.input;
-                }
-                else if (typeof payload.arguments === "string") {
-                    try {
-                        const parsedArgs = JSON.parse(payload.arguments);
-                        patchCandidate = String(parsedArgs.input || parsedArgs.patch || payload.arguments);
-                    }
-                    catch {
-                        patchCandidate = payload.arguments;
-                    }
-                }
+        if (payload.type !== "function_call" && payload.type !== "custom_tool_call")
+            continue;
+        const name = String(payload.name || "");
+        const isShell = ["exec", "exec_command", "shell_command", "shell"].includes(name);
+        if (name !== "apply_patch" && !isShell)
+            continue;
+        const input = decodeToolValue(payload.input ?? payload.arguments);
+        const args = record(input);
+        const command = args?.cmd ?? args?.command ?? args?.input ?? args?.patch ?? input;
+        const rawArg = Array.isArray(command) ? command.join(" ") : String(command ?? "");
+        const workdir = args?.workdir ?? payload.workdir;
+        const base = typeof workdir === "string" && workdir ? resolveFilePath(workdir, cwd) : cwd;
+        const patchStart = rawArg.indexOf("*** Begin Patch");
+        if (name === "apply_patch" || patchStart >= 0) {
+            if (failedCalls.has(String(payload.call_id)) || failedPatch(payload))
+                continue;
+            const patch = patchStart >= 0 ? rawArg.slice(patchStart) : rawArg;
+            for (const pf of parseApplyPatchText(patch)) {
+                const fullFp = resolveFilePath(pf.filePath, base);
+                edits.push({
+                    id: `codex:${sessionId}:${edits.length}`,
+                    agent: "codex",
+                    sessionId,
+                    sessionTitle: "",
+                    filePath: fullFp,
+                    normalizedPath: (0, utils_1.normalizeFilePath)(fullFp),
+                    tool: `apply_patch:${pf.action}`,
+                    timestamp: ts || fallbackTime,
+                    promptSummary: lastPrompt,
+                    beforeSnippet: "",
+                    afterSnippet: "",
+                    patchText: pf.patchText,
+                });
             }
-            else if (name === "exec" || name === "exec_command" || name === "shell_command") {
-                const rawArg = typeof payload.input === "string"
-                    ? payload.input
-                    : typeof payload.arguments === "string"
-                        ? payload.arguments
-                        : "";
-                if (rawArg.includes("*** Begin Patch")) {
-                    patchCandidate = rawArg.slice(rawArg.indexOf("*** Begin Patch"));
-                }
-            }
-            if (patchCandidate && (patchCandidate.includes("*** Update File:") || patchCandidate.includes("*** Add File:") || patchCandidate.includes("*** Delete File:"))) {
-                for (const pf of parseApplyPatchText(patchCandidate)) {
-                    const fullFp = resolveFilePath(pf.filePath, cwd);
-                    edits.push({
-                        id: `codex:${sessionId}:${edits.length}`,
-                        agent: "codex",
-                        sessionId,
-                        sessionTitle: userPrompts[0] || sessionId,
-                        filePath: fullFp,
-                        normalizedPath: (0, utils_1.normalizeFilePath)(fullFp),
-                        tool: `apply_patch:${pf.action}`,
-                        timestamp: ts || fallbackTime,
-                        promptSummary: lastPrompt,
-                        beforeSnippet: "",
-                        afterSnippet: "",
-                        patchText: pf.patchText,
-                    });
-                }
-            }
-            else if (name === "exec" || name === "exec_command" || name === "shell_command" || name === "shell") {
-                let rawArg = "";
-                if (typeof payload.input === "string") {
-                    rawArg = payload.input;
-                }
-                else if (typeof payload.arguments === "string") {
-                    try {
-                        const parsedArgs = JSON.parse(payload.arguments);
-                        rawArg = String(parsedArgs.cmd || parsedArgs.command || parsedArgs.input || payload.arguments);
-                    }
-                    catch {
-                        rawArg = payload.arguments;
-                    }
-                }
-                if (rawArg) {
-                    const writtenFiles = extractExecWrittenFiles(rawArg);
-                    const snippet = (0, utils_1.clipBlock)(rawArg, 600);
-                    for (const wf of writtenFiles) {
-                        const fullFp = resolveFilePath(wf, cwd);
-                        edits.push({
-                            id: `codex:${sessionId}:${edits.length}`,
-                            agent: "codex",
-                            sessionId,
-                            sessionTitle: userPrompts[0] || sessionId,
-                            filePath: fullFp,
-                            normalizedPath: (0, utils_1.normalizeFilePath)(fullFp),
-                            tool: "exec:write",
-                            timestamp: ts || fallbackTime,
-                            promptSummary: lastPrompt,
-                            beforeSnippet: "",
-                            afterSnippet: snippet,
-                            patchText: `+ [exec:write]\n${snippet.split(/\r?\n/).slice(0, 12).map((l) => `+ ${l}`).join("\n")}`,
-                        });
-                    }
-                }
+        }
+        else {
+            const snippet = (0, utils_1.clipBlock)(rawArg, 600);
+            for (const wf of extractExecWrittenFiles(rawArg)) {
+                const fullFp = resolveFilePath(wf, base);
+                edits.push({
+                    id: `codex:${sessionId}:${edits.length}`,
+                    agent: "codex",
+                    sessionId,
+                    sessionTitle: "",
+                    filePath: fullFp,
+                    normalizedPath: (0, utils_1.normalizeFilePath)(fullFp),
+                    tool: "exec:write",
+                    timestamp: ts || fallbackTime,
+                    promptSummary: lastPrompt,
+                    beforeSnippet: "",
+                    afterSnippet: snippet,
+                    patchText: "+ [exec:write]\n" + snippet.split(/\r?\n/).slice(0, 12).map((l) => "+ " + l).join("\n"),
+                });
             }
         }
     }
+    const turns = userPrompts.length;
     if (turns === 0 && edits.length === 0)
         return null;
     if (startedAt === Number.MAX_SAFE_INTEGER)
@@ -333,6 +378,7 @@ function parseCodexSessionFile(filePath) {
     const searchableText = [
         title,
         cwd,
+        branch,
         ...userPrompts,
         ...edits.map((e) => e.filePath),
     ]
@@ -348,6 +394,9 @@ function parseCodexSessionFile(filePath) {
         updatedAt,
         turns,
         userPrompts,
+        lastAssistantReply,
+        historyTruncated: rows.historyTruncated,
+        isSubagent,
         edits,
         tokens,
         sourceFile: filePath,

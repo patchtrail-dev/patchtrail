@@ -1,3 +1,4 @@
+import { copyFile } from "node:fs/promises";
 import esbuild from "esbuild";
 
 await esbuild.build({
@@ -12,4 +13,5 @@ await esbuild.build({
   legalComments: "none",
 });
 
-console.log("[patchtrail] built ../orca-plugin/src/core.mjs");
+await copyFile("../orca-plugin/src/core.mjs", "../cli/core.mjs");
+console.log("[patchtrail] built shared Orca and CLI core");

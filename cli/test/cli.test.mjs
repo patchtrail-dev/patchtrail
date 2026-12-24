@@ -121,12 +121,12 @@ function withFixtures(fn) {
 test("--help and --version exit 0 with usage and version", () => {
   const helpRes = spawnSync(process.execPath, [CLI_BIN, "--help"], { encoding: "utf8" });
   assert.equal(helpRes.status, 0);
-  assert.match(helpRes.stdout, /patchtrail v0\.1\.2/);
+  assert.match(helpRes.stdout, /patchtrail v0\.1\.3\b/);
   assert.match(helpRes.stdout, /Commands:/);
 
   const verRes = spawnSync(process.execPath, [CLI_BIN, "--version"], { encoding: "utf8" });
   assert.equal(verRes.status, 0);
-  assert.equal(verRes.stdout.trim(), "0.1.2");
+  assert.equal(verRes.stdout.trim(), "0.1.3");
 });
 
 test("list --json scans repeatable --extra-dir and returns sorted sessions", () => {
@@ -217,6 +217,19 @@ test("handoff --latest outputs Markdown and redacts sk-proj-... secrets", () => 
     assert.match(res.stdout, /\[REDACTED\]/);
     assert.equal(res.stdout.includes(fakeSecret), false);
     assert.equal(res.stdout.includes("sk-proj-"), false);
+  });
+});
+
+test("empty handoff targets never fall back to the latest session", () => {
+  withFixtures(({ runCli, claudeDir }) => {
+    for (const flag of ["--session", "--file"]) {
+      for (const args of [[`${flag}=`], [flag, ""], [flag, "   "]]) {
+        const res = runCli(["handoff", ...args, "--extra-dir", claudeDir, "--json"]);
+        assert.equal(res.status, 1);
+        assert.equal(res.stdout, "");
+        assert.ok(res.stderr.includes(`${flag} cannot be empty`), res.stderr);
+      }
+    }
   });
 });
 

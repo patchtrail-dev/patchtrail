@@ -4,22 +4,27 @@ import * as path from "node:path";
 export function normalizeFilePath(raw: string): string {
   if (!raw) return "";
   let p = raw.trim().replace(/\\/g, "/");
-  // Strip file:// prefix if present
-  if (p.toLowerCase().startsWith("file:///")) {
-    p = decodeURIComponent(p.slice(8));
+  if (!p) return "";
+  if (/^file:\//i.test(p)) {
+    try {
+      const url = new URL(p);
+      p = url.hostname ? "//" + url.hostname + url.pathname : url.pathname;
+      p = decodeURIComponent(p).replace(/\\/g, "/");
+    } catch {
+      // A malformed escape in one log must not abort the entire index.
+    }
+    if (/^\/[a-z]:\//i.test(p)) p = p.slice(1);
   }
-  // Collapse duplicate slashes except leading UNC //
-  p = p.replace(/\/+/g, "/");
-  // Normalize Windows drive letter to lowercase for consistent cross-casing match
-  if (/^[A-Za-z]:\//.test(p)) {
-    p = p[0].toLowerCase() + p.slice(1);
-    p = p.toLowerCase();
+  p = p.replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\/(?=[a-z]:\/)/i, "");
+  if (/^[a-z]:\/|^\/\/[^/]/i.test(p)) {
+    return path.win32.normalize(p).replace(/\\/g, "/").toLowerCase();
   }
-  return p;
+  return path.posix.normalize(p);
 }
 
 export function parseTimestamp(value: unknown, fallback = 0): number {
   if (typeof value === "number" && Number.isFinite(value)) {
+    if (Math.abs(value) > 8.64e15) return fallback;
     // Convert seconds to ms when clearly epoch seconds
     return value > 0 && value < 1e11 ? value * 1000 : value;
   }
@@ -84,40 +89,58 @@ export function walkFiles(
   return results;
 }
 
-export function readJsonlLines(filePath: string, maxBytes = 12 * 1024 * 1024): unknown[] {
-  let raw: string;
+type JsonlRows = unknown[] & { historyTruncated?: boolean; tailStart?: number };
+
+function readRange(fd: number, offset: number, length: number): Buffer {
+  const buffer = Buffer.allocUnsafe(length);
+  let read = 0;
+  while (read < length) {
+    const count = fs.readSync(fd, buffer, read, length - read, offset + read);
+    if (count === 0) break;
+    read += count;
+  }
+  return buffer.subarray(0, read);
+}
+
+function appendJsonl(rows: JsonlRows, bytes: Buffer): void {
+  for (const line of bytes.toString("utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      rows.push(JSON.parse(trimmed));
+    } catch {
+      // A live writer may not have finished the final record yet.
+    }
+  }
+}
+
+export function readJsonlLines(filePath: string, maxBytes = 12 * 1024 * 1024): JsonlRows {
+  const rows: JsonlRows = [];
   try {
-    const stat = fs.statSync(filePath);
-    if (stat.size > maxBytes) {
-      // Read tail window for huge session logs so UI remains snappy
-      const fd = fs.openSync(filePath, "r");
-      try {
-        const buf = Buffer.alloc(maxBytes);
-        fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
-        const text = buf.toString("utf8");
-        const firstNl = text.indexOf("\n");
-        raw = firstNl >= 0 ? text.slice(firstNl + 1) : text;
-      } finally {
-        fs.closeSync(fd);
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const { size } = fs.fstatSync(fd);
+      if (size <= maxBytes) {
+        appendJsonl(rows, readRange(fd, 0, size));
+      } else {
+        // Keep metadata and the opening request while reserving most of the budget for recent turns.
+        const headBytes = Math.min(1024 * 1024, Math.floor(maxBytes / 4));
+        const tailBytes = maxBytes - headBytes;
+        const head = readRange(fd, 0, headBytes);
+        appendJsonl(rows, head.subarray(0, head.lastIndexOf(10) + 1));
+        rows.historyTruncated = true;
+        rows.tailStart = rows.length;
+        const tail = readRange(fd, size - tailBytes, tailBytes);
+        const newline = tail.indexOf(10);
+        if (newline >= 0) appendJsonl(rows, tail.subarray(newline + 1));
       }
-    } else {
-      raw = fs.readFileSync(filePath, "utf8");
+    } finally {
+      fs.closeSync(fd);
     }
   } catch {
     return [];
   }
-
-  const out: unknown[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      out.push(JSON.parse(trimmed));
-    } catch {
-      // Ignore partial or malformed lines safely
-    }
-  }
-  return out;
+  return rows;
 }
 
 export function fileMtimeMs(filePath: string): number {

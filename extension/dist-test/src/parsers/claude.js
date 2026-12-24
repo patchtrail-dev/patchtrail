@@ -56,13 +56,32 @@ function parseClaudeSessionFile(filePath) {
     let lastPrompt = "";
     const userPrompts = [];
     const edits = [];
+    let lastAssistantReply;
+    let isSubagent = false;
+    const failedTools = new Set();
+    for (const row of rows) {
+        if (!row || typeof row !== "object" || !("message" in row))
+            continue;
+        const message = row.message;
+        if (!Array.isArray(message?.content))
+            continue;
+        for (const block of message.content) {
+            if (block?.type === "tool_result" && block.is_error === true && typeof block.tool_use_id === "string") {
+                failedTools.add(block.tool_use_id);
+            }
+        }
+    }
     const tokens = {
         inputTokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
     };
-    for (const raw of rows) {
+    for (const [index, raw] of rows.entries()) {
+        if (index === rows.tailStart) {
+            lastPrompt = "";
+            lastAssistantReply = undefined;
+        }
         if (!raw || typeof raw !== "object")
             continue;
         const rec = raw;
@@ -71,6 +90,8 @@ function parseClaudeSessionFile(filePath) {
             startedAt = Math.min(startedAt, ts);
             updatedAt = Math.max(updatedAt, ts);
         }
+        if (rec.isSidechain === true)
+            isSubagent = true;
         if (!cwd && typeof rec.cwd === "string")
             cwd = rec.cwd;
         if (!branch && typeof rec.gitBranch === "string")
@@ -89,8 +110,7 @@ function parseClaudeSessionFile(filePath) {
             if (!hasOnlyToolResults && text && !text.startsWith("<local-command")) {
                 turns++;
                 lastPrompt = (0, utils_1.truncate)(text, 220);
-                if (userPrompts.length < 30)
-                    userPrompts.push(lastPrompt);
+                userPrompts.push(lastPrompt);
             }
         }
         if (type === "assistant" && msg) {
@@ -104,12 +124,20 @@ function parseClaudeSessionFile(filePath) {
                 tokens.cacheWriteTokens += Number(usage.cache_creation_input_tokens || 0);
             }
             const content = msg.content;
+            const publicText = Array.isArray(content)
+                ? content.filter((block) => block?.type === "text" && typeof block.text === "string")
+                : content;
+            const reply = (0, utils_1.safeTextFromContent)(publicText).trim();
+            if (reply && (!msg.stop_reason || msg.stop_reason === "end_turn") &&
+                !(Array.isArray(content) && content.some((block) => block?.type === "tool_use"))) {
+                lastAssistantReply = { text: (0, utils_1.clipBlock)(reply, 8000), timestamp: ts };
+            }
             if (Array.isArray(content)) {
                 for (const item of content) {
                     if (!item || typeof item !== "object")
                         continue;
                     const block = item;
-                    if (block.type !== "tool_use")
+                    if (block.type !== "tool_use" || failedTools.has(String(block.id)))
                         continue;
                     const name = String(block.name || "");
                     const input = block.input && typeof block.input === "object"
@@ -220,8 +248,11 @@ function parseClaudeSessionFile(filePath) {
         updatedAt,
         turns,
         userPrompts,
+        isSubagent,
+        lastAssistantReply,
         edits,
         tokens,
+        historyTruncated: rows.historyTruncated,
         sourceFile: filePath,
         searchableText,
         isNoise,

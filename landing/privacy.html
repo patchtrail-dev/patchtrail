@@ -36,8 +36,8 @@
     <h2>2. Zero Telemetry</h2>
     <p>PatchTrail does not include analytics SDKs, advertising trackers, crash-reporting beacons, or periodic background heartbeat pings.</p>
 
-    <h2>3. License Activation Only</h2>
-    <p>The only outbound network request initiated by PatchTrail occurs when you explicitly activate, validate, or deactivate a Pro license key. Only the license key and a generic device instance identifier are transmitted to our license validation proxy solely to verify license status with Creem.</p>
+    <h2>3. License checks</h2>
+    <p>The extension contacts the license service when you activate, validate, or deactivate Pro. It also checks a saved Pro license when the extension starts. The service uses your license key and device instance identifier to check license status with Creem.</p>
 
     <h2>4. Payments &amp; Billing Data</h2>
     <p>All payments, billing details, invoices, and taxes for PatchTrail Pro are processed directly by <strong>Creem</strong> as Merchant of Record. PatchTrail never receives or stores your payment card details.</p>

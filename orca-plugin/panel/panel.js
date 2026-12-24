@@ -11,12 +11,13 @@
     selectedFilePath: '',
     data: null,
     handoffPreview: null,
-    diffModes: {},
-    loading: false
+    diffModes: {}
   };
 
   var toastTimer = null;
   var searchTimer = null;
+  var stateRequest = 0;
+  var handoffRequest = 0;
 
   var el = {
     summaryLine: document.getElementById('summaryLine'),
@@ -123,17 +124,16 @@
     el.errorBanner.hidden = false;
   }
 
-  function copyTextSafely(text) {
-    return new Promise(function (resolve) {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        navigator.clipboard.writeText(text).then(
-          function () { resolve(true); },
-          function () { resolve(fallbackCopy(text)); }
-        );
-      } else {
-        resolve(fallbackCopy(text));
+  async function copyTextSafely(text, requestId) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_err) {
+        if (requestId !== handoffRequest) return false;
       }
-    });
+    }
+    return fallbackCopy(text);
   }
 
   function fallbackCopy(text) {
@@ -265,36 +265,28 @@
     ]);
   }
 
-  function exportMarkdown(suggestedName, markdown) {
-    if (api && api.files && typeof api.files.saveAs === 'function') {
-      api.files
-        .saveAs({
-          suggestedName: suggestedName,
-          mimeType: 'text/markdown',
-          data: markdown
-        })
-        .then(function (res) {
-          if (res && res.status === 'saved') showToast('已导出 ' + suggestedName);
-        })
-        .catch(function (err) {
-          showError('导出失败: ' + String(err));
-        });
-    } else {
-      copyTextSafely(markdown).then(function () {
-        showToast('当前环境不支持直接保存，已复制到剪贴板');
-      });
-    }
-  }
-
-  function requestState(methodName) {
+  function requestState(methodName, delay) {
+    // Invalidate old actions immediately, including during the search debounce.
+    clearTimeout(searchTimer);
+    var requestId = ++stateRequest;
+    handoffRequest++;
+    state.handoffPreview = null;
+    state.data = null;
+    render();
     if (!api || !api.plugin || typeof api.plugin.request !== 'function') {
       showError('未检测到 Orca 插件通信桥（window.orca.plugin.request）。');
       return;
     }
-    state.loading = true;
     el.refreshBtn.disabled = true;
     showError('');
+    if (delay) {
+      searchTimer = setTimeout(function () { loadState(methodName, requestId); }, delay);
+    } else {
+      loadState(methodName, requestId);
+    }
+  }
 
+  async function loadState(methodName, requestId) {
     var payload = {
       query: state.query,
       agent: state.agent,
@@ -304,84 +296,56 @@
     if (state.selectedSessionId) payload.selectedSessionId = state.selectedSessionId;
     if (state.selectedFilePath) payload.selectedFilePath = state.selectedFilePath;
 
-    api.plugin
-      .request(methodName || 'patchtrail.state', payload)
-      .then(function (res) {
-        state.data = res;
-        if (res && res.selectedSession && res.selectedSession.id) {
-          state.selectedSessionId = res.selectedSession.id;
-        }
-        if (res && res.selectedFilePath) {
-          state.selectedFilePath = res.selectedFilePath;
-        }
-        render();
-      })
-      .catch(function (err) {
+    try {
+      var res = await api.plugin.request(methodName, payload);
+      if (requestId !== stateRequest) return;
+      state.data = res;
+      state.selectedSessionId = res.selectedSession ? res.selectedSession.id : '';
+      state.selectedFilePath = res.selectedFilePath || '';
+      render();
+    } catch (err) {
+      if (requestId === stateRequest) {
         showError('读取失败: ' + String(err && err.message ? err.message : err));
-      })
-      .finally(function () {
-        state.loading = false;
-        el.refreshBtn.disabled = false;
-      });
+      }
+    } finally {
+      if (requestId === stateRequest) el.refreshBtn.disabled = false;
+    }
   }
 
-  function triggerSessionHandoff(session, doExport) {
-    if (!session || !api || !api.plugin) return;
-    api.plugin
-      .request('patchtrail.handoffSession', { sessionId: session.id })
-      .then(function (res) {
-        state.handoffPreview = {
-          kind: 'session',
-          keyId: session.id,
-          markdown: res.markdown,
-          redactedCount: res.redactedCount || 0
-        };
-        render();
-        if (doExport) {
-          var safe = String(session.agent || 'agent') + '-handoff.md';
-          exportMarkdown(safe, res.markdown);
-          return;
-        }
-        copyTextSafely(res.markdown).then(function (copied) {
-          if (copied) {
-            showToast('已复制 · 自动脱敏 ' + (res.redactedCount || 0) + ' 处密钥');
-          } else {
-            showToast('已生成预览（剪贴板受限，请在下方框内复制）· 脱敏 ' + (res.redactedCount || 0) + ' 处');
-          }
+  async function triggerHandoff(data, doExport) {
+    if (data !== state.data) return;
+    var isFile = state.tab === 'files';
+    var keyId = isFile ? data.selectedFilePath : data.selectedSession.id;
+    var method = isFile ? 'patchtrail.handoffFile' : 'patchtrail.handoffSession';
+    var payload = isFile ? { filePath: keyId, agent: state.agent } : { sessionId: keyId };
+    payload.lastLoadedAt = data.lastLoadedAt;
+    var requestId = ++handoffRequest;
+    try {
+      var res = await api.plugin.request(method, payload);
+      if (requestId !== handoffRequest) return;
+      state.handoffPreview = {
+        kind: isFile ? 'file' : 'session',
+        keyId: keyId,
+        markdown: res.markdown,
+        redactedCount: res.redactedCount || 0
+      };
+      render();
+      if (doExport) {
+        var name = isFile ? baseName(keyId) + '-blame-handoff.md' : data.selectedSession.agent + '-handoff.md';
+        var saved = await api.files.saveAs({
+          suggestedName: name,
+          mimeType: 'text/markdown',
+          data: res.markdown
         });
-      })
-      .catch(function (err) {
-        showError('生成交接包失败: ' + String(err && err.message ? err.message : err));
-      });
-  }
-
-  function triggerFileHandoff(filePath, doExport) {
-    if (!filePath || !api || !api.plugin) return;
-    api.plugin
-      .request('patchtrail.handoffFile', { filePath: filePath })
-      .then(function (res) {
-        state.handoffPreview = {
-          kind: 'file',
-          keyId: filePath,
-          markdown: res.markdown,
-          redactedCount: res.redactedCount || 0
-        };
-        render();
-        if (doExport) {
-          exportMarkdown(baseName(filePath) + '-blame-handoff.md', res.markdown);
-          return;
-        }
-        copyTextSafely(res.markdown).then(function (copied) {
-          if (copied) {
-            showToast('已复制该文件跨AI交接包 · 脱敏 ' + (res.redactedCount || 0) + ' 处密钥');
-          } else {
-            showToast('已生成预览（请在下方框内复制）· 脱敏 ' + (res.redactedCount || 0) + ' 处');
-          }
-        });
-      })
-      .catch(function (err) {
-        showError('生成文件交接包失败: ' + String(err && err.message ? err.message : err));
-      });
+        if (requestId === handoffRequest && saved && saved.status === 'saved') showToast('已导出 ' + name);
+        return;
+      }
+      var copied = await copyTextSafely(res.markdown, requestId);
+      if (requestId !== handoffRequest) return;
+      showToast(copied ? '已复制 · 自动脱敏 ' + (res.redactedCount || 0) + ' 处密钥' : '已生成预览（剪贴板受限，请在下方框内复制）');
+    } catch (err) {
+      if (requestId === handoffRequest) showError('交接包处理失败: ' + String(err && err.message ? err.message : err));
+    }
   }
 
   function renderSessionsPane(data) {
@@ -405,7 +369,6 @@
             type: 'button',
             onClick: function () {
               state.selectedSessionId = s.id;
-              state.handoffPreview = null;
               requestState('patchtrail.state');
             }
           },
@@ -437,7 +400,7 @@
         className: 'btn btn-primary',
         type: 'button',
         text: '复制脱敏交接包',
-        onClick: function () { triggerSessionHandoff(sel, false); }
+        onClick: function () { triggerHandoff(data, false); }
       })
     ];
     if (api && api.files && typeof api.files.saveAs === 'function') {
@@ -446,7 +409,7 @@
           className: 'btn',
           type: 'button',
           text: '导出 .md',
-          onClick: function () { triggerSessionHandoff(sel, true); }
+          onClick: function () { triggerHandoff(data, true); }
         })
       );
     }
@@ -516,7 +479,6 @@
             type: 'button',
             onClick: function () {
               state.selectedFilePath = f.filePath;
-              state.handoffPreview = null;
               requestState('patchtrail.state');
             }
           },
@@ -547,8 +509,8 @@
       h('button', {
         className: 'btn btn-primary',
         type: 'button',
-        text: '复制该文件跨AI交接包',
-        onClick: function () { triggerFileHandoff(target, false); }
+        text: state.agent === 'all' ? '复制该文件跨AI交接包' : '复制该文件的 ' + agentLabel(state.agent) + ' 交接包',
+        onClick: function () { triggerHandoff(data, false); }
       })
     ];
     if (api && api.files && typeof api.files.saveAs === 'function') {
@@ -557,7 +519,7 @@
           className: 'btn',
           type: 'button',
           text: '导出 .md',
-          onClick: function () { triggerFileHandoff(target, true); }
+          onClick: function () { triggerHandoff(data, true); }
         })
       );
     }
@@ -571,7 +533,8 @@
       ])
     );
 
-    el.fileDetail.appendChild(h('div', { className: 'block-heading', text: '跨 AI 改写时间线 (' + events.length + ')' }));
+    var timelineLabel = state.agent === 'all' ? '跨 AI' : agentLabel(state.agent);
+    el.fileDetail.appendChild(h('div', { className: 'block-heading', text: timelineLabel + ' 改写时间线 (' + events.length + ')' }));
     if (events.length === 0) {
       el.fileDetail.appendChild(h('div', { className: 'muted', text: '未找到该文件的历史改写记录。' }));
     } else {
@@ -602,8 +565,8 @@
     el.tabSessions.setAttribute('aria-selected', state.tab === 'sessions' ? 'true' : 'false');
     el.tabFiles.classList.toggle('is-active', state.tab === 'files');
     el.tabFiles.setAttribute('aria-selected', state.tab === 'files' ? 'true' : 'false');
-    el.sessionsPane.hidden = state.tab !== 'sessions';
-    el.filesPane.hidden = state.tab !== 'files';
+    el.sessionsPane.hidden = !data || state.tab !== 'sessions';
+    el.filesPane.hidden = !data || state.tab !== 'files';
     el.subagentToggleWrap.style.display = state.tab === 'sessions' ? '' : 'none';
 
     if (!data) return;
@@ -618,15 +581,16 @@
     else renderFilesPane(data);
   }
 
-  el.tabSessions.addEventListener('click', function () {
-    state.tab = 'sessions';
+  function selectTab(tab) {
+    if (state.tab === tab) return;
+    handoffRequest++;
+    state.handoffPreview = null;
+    state.tab = tab;
     render();
-  });
+  }
 
-  el.tabFiles.addEventListener('click', function () {
-    state.tab = 'files';
-    render();
-  });
+  el.tabSessions.addEventListener('click', function () { selectTab('sessions'); });
+  el.tabFiles.addEventListener('click', function () { selectTab('files'); });
 
   el.refreshBtn.addEventListener('click', function () {
     requestState('patchtrail.refresh');
@@ -634,10 +598,7 @@
 
   el.searchInput.addEventListener('input', function () {
     state.query = el.searchInput.value || '';
-    if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(function () {
-      requestState('patchtrail.state');
-    }, 180);
+    requestState('patchtrail.state', 180);
   });
 
   el.agentPills.addEventListener('click', function (ev) {

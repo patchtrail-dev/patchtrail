@@ -1,4 +1,4 @@
-import * as os from "node:os";
+import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { LicenseRecord, LicenseStatus } from "../types";
 import { evaluateLicenseStatus } from "./policy";
@@ -6,7 +6,22 @@ import { evaluateLicenseStatus } from "./policy";
 const SECRET_KEY = "patchtrail.licenseRecord.v1";
 
 export class LicenseClient {
+  private record: LicenseRecord | null = null;
+  private offline = false;
+  private pending: Promise<void> = Promise.resolve();
+
   constructor(private readonly secrets: vscode.SecretStorage) {}
+
+  // Recheck expiry and the 72h window even in a long-lived editor session.
+  public get status(): LicenseStatus {
+    return evaluateLicenseStatus(this.record, Date.now(), this.offline);
+  }
+
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation);
+    this.pending = result.then(() => undefined, () => undefined);
+    return result;
+  }
 
   private getProxyBase(): string {
     const cfg = vscode.workspace.getConfiguration("patchtrail");
@@ -29,20 +44,39 @@ export class LicenseClient {
   }
 
   private async saveRecord(rec: LicenseRecord | null): Promise<void> {
-    if (!rec) {
-      await this.secrets.delete(SECRET_KEY);
-      return;
-    }
-    await this.secrets.store(SECRET_KEY, JSON.stringify(rec));
+    if (rec) await this.secrets.store(SECRET_KEY, JSON.stringify(rec));
+    else await this.secrets.delete(SECRET_KEY);
+    this.record = rec;
+    this.offline = false;
   }
 
   public async getStatus(revalidate = false): Promise<LicenseStatus> {
-    const rec = await this.readRecord();
-    if (!rec) return evaluateLicenseStatus(null);
-    if (!revalidate) return evaluateLicenseStatus(rec, Date.now(), false);
+    const rec = await this.serialize(async () => {
+      this.record = await this.readRecord();
+      this.offline = false;
+      return this.record;
+    });
+    if (!rec || !revalidate) return this.status;
 
+    // A slow validation must never hold up a device change or undo it on arrival.
+    const updated = await this.validate(rec);
+    return this.serialize(async () => {
+      if (this.record !== rec) return this.status;
+      const latest = await this.readRecord();
+      if (JSON.stringify(latest) !== JSON.stringify(rec)) {
+        this.record = latest;
+      } else if (updated) {
+        await this.saveRecord(updated);
+      } else {
+        this.offline = true;
+      }
+      return this.status;
+    });
+  }
+
+  private async validate(rec: LicenseRecord): Promise<LicenseRecord | null> {
     const proxy = this.getProxyBase();
-    if (!proxy) return evaluateLicenseStatus(rec, Date.now(), true);
+    if (!proxy) return null;
 
     try {
       const resp = await fetch(`${proxy}/validate`, {
@@ -53,19 +87,18 @@ export class LicenseClient {
       });
       if (!resp.ok) {
         if (resp.status === 404 || resp.status === 410 || resp.status === 403) {
-          const updated: LicenseRecord = {
+          return {
             ...rec,
             status: resp.status === 410 ? "expired" : "inactive",
             lastValidatedAt: Date.now(),
           };
-          await this.saveRecord(updated);
-          return evaluateLicenseStatus(updated, Date.now(), false);
         }
-        return evaluateLicenseStatus(rec, Date.now(), true);
+        return null;
       }
       const data = (await resp.json()) as Record<string, unknown>;
-      const statusStr = String(data.status || "active").toLowerCase();
-      const updated: LicenseRecord = {
+      if (typeof data.status !== "string" || !data.status.trim() || data.error) return null;
+      const statusStr = data.status.toLowerCase();
+      return {
         ...rec,
         status:
           statusStr === "active"
@@ -76,16 +109,30 @@ export class LicenseClient {
         expiresAt: typeof data.expires_at === "string" ? data.expires_at : rec.expiresAt,
         lastValidatedAt: Date.now(),
       };
-      await this.saveRecord(updated);
-      return evaluateLicenseStatus(updated, Date.now(), false);
     } catch {
-      return evaluateLicenseStatus(rec, Date.now(), true);
+      return null;
     }
   }
 
-  public async activate(licenseKey: string): Promise<LicenseStatus> {
+  public activate(licenseKey: string): Promise<LicenseStatus> {
+    return this.serialize(() => this.activateDevice(licenseKey));
+  }
+
+  private async activateDevice(licenseKey: string): Promise<LicenseStatus> {
     const key = licenseKey.trim();
     if (!key) throw new Error("License key cannot be empty.");
+
+    const saved = await this.readRecord();
+    if (saved?.key === key && saved.instanceId && saved.status === "active") {
+      // Reuse the device slot. Keep any in-flight validation for the same record.
+      if (JSON.stringify(saved) !== JSON.stringify(this.record)) {
+        this.record = saved;
+        this.offline = false;
+      }
+      if (this.status.isPro) return this.status;
+      throw new Error("This key is already saved. Choose Revalidate License in License Status & Upgrade.");
+    }
+
     const proxy = this.getProxyBase();
     if (!proxy) {
       throw new Error(
@@ -93,7 +140,7 @@ export class LicenseClient {
       );
     }
 
-    const instanceName = `${os.platform()}-${os.hostname()}`.slice(0, 64);
+    const instanceName = `${process.platform}-${randomUUID()}`;
     const resp = await fetch(`${proxy}/activate`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -122,21 +169,38 @@ export class LicenseClient {
       lastValidatedAt: Date.now(),
     };
     await this.saveRecord(record);
-    return evaluateLicenseStatus(record, Date.now(), false);
+    return this.status;
   }
 
-  public async deactivate(): Promise<void> {
-    const rec = await this.readRecord();
-    if (!rec) return;
-    const proxy = this.getProxyBase();
-    if (proxy) {
-      await fetch(`${proxy}/deactivate`, {
+  public deactivate(): Promise<boolean> {
+    return this.serialize(async () => {
+      const rec = await this.readRecord();
+      if (!rec) {
+        this.record = null;
+        return false;
+      }
+      const proxy = this.getProxyBase();
+      if (!proxy) throw new Error("Configure patchtrail.licenseProxyUrl in Settings first.");
+
+      const resp = await fetch(`${proxy}/deactivate`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ key: rec.key, instance_id: rec.instanceId }),
         signal: AbortSignal.timeout(8000),
-      }).catch(() => undefined);
-    }
-    await this.saveRecord(null);
+      });
+      if (!resp.ok) throw new Error(`License service returned HTTP ${resp.status}.`);
+      // The proxy reports the key's status, which can stay active after releasing one slot.
+      const data = (await resp.json()) as Record<string, unknown>;
+      if (typeof data.status !== "string" || !data.status.trim() || data.error) {
+        throw new Error("The license service did not confirm device deactivation.");
+      }
+      const latest = await this.readRecord();
+      if (latest?.key !== rec.key || latest.instanceId !== rec.instanceId) {
+        this.record = latest;
+        throw new Error("The saved device changed during deactivation. Check License Status.");
+      }
+      await this.saveRecord(null);
+      return true;
+    });
   }
 }

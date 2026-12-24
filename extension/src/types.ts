@@ -32,6 +32,8 @@ export interface AgentSession {
   updatedAt: number;
   turns: number;
   userPrompts: string[];
+  historyTruncated?: boolean;
+  lastAssistantReply?: { text: string; timestamp: number };
   edits: FileEditEvent[];
   tokens: TokenUsage;
   sourceFile: string;

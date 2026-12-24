@@ -87,7 +87,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       extraDirs = []
     }
     const summary = store.loadFromLocalLogs(extraDirs)
-    lastLoadedAt = Date.now()
+    lastLoadedAt = Math.max(Date.now(), lastLoadedAt + 1)
     orca.log(
       `Indexed ${summary.totalSessions} sessions (${summary.totalEdits} edits) from ${summary.scannedFiles} log files.`
     )
@@ -155,6 +155,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return rows.slice(0, limit)
   }
 
+  const fileEdits = (filePath: string, agent: string) => {
+    const events = store.getFileBlame(filePath)
+    return agent === 'all' ? events : events.filter((event: { agent: string }) => event.agent === agent)
+  }
+
   const buildState = (rawInput: unknown) => {
     const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as StateInput
     const query = safeStr(input.query, 200)
@@ -166,9 +171,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
     const summary = store.getSummary()
     const visStats = store.getVisibleSessions(visibility)
-    const matched = store.searchSessions(query, agent as any, visibility)
+    const matched = store.searchSessions(query, agent as any, visibility).slice(0, 120)
 
-    const sessions = matched.slice(0, 120).map((s) => ({
+    const sessions = matched.map((s) => ({
       id: s.id,
       agent: s.agent,
       title: s.title,
@@ -187,11 +192,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
     const topFiles = readTopFiles(query, agent, 80)
 
-    const requestedSessionId = safeStr(input.selectedSessionId, 200)
-    const selectedRaw =
-      (requestedSessionId ? store.getSessionById(requestedSessionId) : undefined) ||
-      matched[0] ||
-      undefined
+    const selectedRaw = matched.find((s) => s.id === input.selectedSessionId) ?? matched[0]
 
     const serializeEdit = (e: any) => {
       const pair = extractBeforeAfter(e.beforeSnippet, e.afterSnippet, e.patchText)
@@ -229,10 +230,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
       : null
 
-    const requestedFilePath = safeStr(input.selectedFilePath, 600)
-    const targetFilePath = requestedFilePath || (topFiles[0]?.filePath ?? '')
+    const selectedFile = topFiles.find((file) => file.filePath === input.selectedFilePath) ?? topFiles[0]
+    const targetFilePath = selectedFile?.filePath ?? ''
     const selectedFileBlame = targetFilePath
-      ? store.getFileBlame(targetFilePath).slice(0, 40).map(serializeEdit)
+      ? fileEdits(targetFilePath, agent).slice(0, 40).map(serializeEdit)
       : []
 
     return {
@@ -247,6 +248,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       selectedSession,
       selectedFilePath: targetFilePath,
       selectedFileBlame
+    }
+  }
+
+  const checkHandoffIndex = (loadedAt?: number) => {
+    if (loadedAt !== undefined && loadedAt !== lastLoadedAt) {
+      throw new Error('索引已更新，请重新选择交接内容。')
     }
   }
 
@@ -283,8 +290,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.panels.handle('patchtrail.handoffSession', async (rawInput) => {
       const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as {
         sessionId?: string
+        lastLoadedAt?: number
       }
-      const sessionId = safeStr(input.sessionId, 200)
+      checkHandoffIndex(input.lastLoadedAt)
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId : ''
       const session = sessionId ? store.getSessionById(sessionId) : undefined
       if (!session) {
         const err = new Error('Session not found') as Error & { code: string }
@@ -302,14 +311,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.panels.handle('patchtrail.handoffFile', async (rawInput) => {
       const input = (rawInput && typeof rawInput === 'object' ? rawInput : {}) as {
         filePath?: string
+        agent?: string
+        lastLoadedAt?: number
       }
-      const filePath = safeStr(input.filePath, 600)
+      checkHandoffIndex(input.lastLoadedAt)
+      const filePath = typeof input.filePath === 'string' ? input.filePath : ''
       if (!filePath) {
         const err = new Error('Missing filePath') as Error & { code: string }
         err.code = 'invalid_params'
         throw err
       }
-      const events = store.getFileBlame(filePath)
+      const events = fileEdits(filePath, input.agent ?? 'all')
+      if (events.length === 0) throw new Error('未找到该文件的匹配改写记录。')
       const pack = buildFileHandoff(filePath, events)
       return {
         filePath,

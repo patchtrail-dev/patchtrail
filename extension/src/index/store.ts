@@ -1,3 +1,5 @@
+import * as path from "node:path";
+import { createHash } from "node:crypto";
 import { AgentSession, AgentSource, FileEditEvent, ScanSummary } from "../types";
 import { scanClaudeSessions } from "../parsers/claude";
 import { scanCodexSessions } from "../parsers/codex";
@@ -9,6 +11,42 @@ export interface VisibilityOptions {
   includeNoise?: boolean;
 }
 
+function absolutePath(filePath: string, cwd: string): string {
+  const normalized = normalizeFilePath(filePath);
+  if (/^(?:[a-z]:)?\//i.test(normalized) || !cwd || !normalized) return normalized;
+  const base = normalizeFilePath(cwd);
+  const paths = /^(?:[a-z]:|\/\/)/i.test(base) ? path.win32 : path.posix;
+  return normalizeFilePath(paths.join(base, normalized));
+}
+
+// Some clients export several transcripts with the same parent session ID.
+function indexSessions(sessions: AgentSession[]): AgentSession[] {
+  const bySource = new Map<string, AgentSession>();
+  const seenIds = new Set<string>();
+  for (const session of sessions) {
+    const source = normalizeFilePath(session.sourceFile);
+    const key = source ? `${session.agent}:${source}` : session.id;
+    if (bySource.has(key)) continue;
+    if (seenIds.has(session.id)) {
+      const suffix = createHash("sha256").update(source).digest("hex").slice(0, 12);
+      session.id += `@${suffix}`;
+      for (const edit of session.edits) {
+        edit.sessionId += `@${suffix}`;
+        edit.id += `@${suffix}`;
+      }
+    }
+    seenIds.add(session.id);
+    for (const edit of session.edits) {
+      edit.normalizedPath = absolutePath(edit.filePath, session.cwd);
+      if (session.cwd && !path.win32.isAbsolute(edit.filePath) && !/^file:/i.test(edit.filePath)) {
+        edit.filePath = edit.normalizedPath;
+      }
+    }
+    bySource.set(key, session);
+  }
+  return [...bySource.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
 export class SessionStore {
   private sessions: AgentSession[] = [];
   private scannedFiles = 0;
@@ -18,15 +56,13 @@ export class SessionStore {
     const codex = scanCodexSessions(extraDirs);
     const gem = scanGeminiAndAntigravitySessions(extraDirs);
 
-    this.sessions = [...claude.sessions, ...codex.sessions, ...gem.sessions].sort(
-      (a, b) => b.updatedAt - a.updatedAt
-    );
+    this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
     this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
     return this.getSummary();
   }
 
   public setSessionsForTest(sessions: AgentSession[]): void {
-    this.sessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+    this.sessions = indexSessions(sessions);
     this.scannedFiles = sessions.length;
   }
 
@@ -105,24 +141,11 @@ export class SessionStore {
   public getFileBlame(fsPath: string): FileEditEvent[] {
     const targetNorm = normalizeFilePath(fsPath);
     if (!targetNorm) return [];
-    const targetBase = targetNorm.split("/").pop() || "";
-
+    const resolvedTarget = absolutePath(targetNorm, process.cwd());
     const matches: FileEditEvent[] = [];
     for (const session of this.sessions) {
       for (const edit of session.edits) {
-        if (edit.normalizedPath === targetNorm) {
-          matches.push(edit);
-        } else if (
-          edit.normalizedPath &&
-          targetNorm.endsWith("/" + edit.normalizedPath)
-        ) {
-          matches.push(edit);
-        } else if (
-          targetBase &&
-          edit.normalizedPath.endsWith("/" + targetBase) &&
-          edit.normalizedPath.split("/").slice(-2).join("/") ===
-            targetNorm.split("/").slice(-2).join("/")
-        ) {
+        if (edit.normalizedPath === targetNorm || edit.normalizedPath === resolvedTarget) {
           matches.push(edit);
         }
       }

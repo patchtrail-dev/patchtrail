@@ -1,10 +1,81 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SessionStore = void 0;
+const path = __importStar(require("node:path"));
+const node_crypto_1 = require("node:crypto");
 const claude_1 = require("../parsers/claude");
 const codex_1 = require("../parsers/codex");
 const gemini_1 = require("../parsers/gemini");
 const utils_1 = require("../utils");
+function absolutePath(filePath, cwd) {
+    const normalized = (0, utils_1.normalizeFilePath)(filePath);
+    if (/^(?:[a-z]:)?\//i.test(normalized) || !cwd || !normalized)
+        return normalized;
+    const base = (0, utils_1.normalizeFilePath)(cwd);
+    const paths = /^(?:[a-z]:|\/\/)/i.test(base) ? path.win32 : path.posix;
+    return (0, utils_1.normalizeFilePath)(paths.join(base, normalized));
+}
+// Some clients export several transcripts with the same parent session ID.
+function indexSessions(sessions) {
+    const bySource = new Map();
+    const seenIds = new Set();
+    for (const session of sessions) {
+        const source = (0, utils_1.normalizeFilePath)(session.sourceFile);
+        const key = source ? `${session.agent}:${source}` : session.id;
+        if (bySource.has(key))
+            continue;
+        if (seenIds.has(session.id)) {
+            const suffix = (0, node_crypto_1.createHash)("sha256").update(source).digest("hex").slice(0, 12);
+            session.id += `@${suffix}`;
+            for (const edit of session.edits) {
+                edit.sessionId += `@${suffix}`;
+                edit.id += `@${suffix}`;
+            }
+        }
+        seenIds.add(session.id);
+        for (const edit of session.edits) {
+            edit.normalizedPath = absolutePath(edit.filePath, session.cwd);
+            if (session.cwd && !path.win32.isAbsolute(edit.filePath) && !/^file:/i.test(edit.filePath)) {
+                edit.filePath = edit.normalizedPath;
+            }
+        }
+        bySource.set(key, session);
+    }
+    return [...bySource.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
 class SessionStore {
     sessions = [];
     scannedFiles = 0;
@@ -12,12 +83,12 @@ class SessionStore {
         const claude = (0, claude_1.scanClaudeSessions)(extraDirs);
         const codex = (0, codex_1.scanCodexSessions)(extraDirs);
         const gem = (0, gemini_1.scanGeminiAndAntigravitySessions)(extraDirs);
-        this.sessions = [...claude.sessions, ...codex.sessions, ...gem.sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+        this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
         this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
         return this.getSummary();
     }
     setSessionsForTest(sessions) {
-        this.sessions = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+        this.sessions = indexSessions(sessions);
         this.scannedFiles = sessions.length;
     }
     getSummary() {
@@ -84,21 +155,11 @@ class SessionStore {
         const targetNorm = (0, utils_1.normalizeFilePath)(fsPath);
         if (!targetNorm)
             return [];
-        const targetBase = targetNorm.split("/").pop() || "";
+        const resolvedTarget = absolutePath(targetNorm, process.cwd());
         const matches = [];
         for (const session of this.sessions) {
             for (const edit of session.edits) {
-                if (edit.normalizedPath === targetNorm) {
-                    matches.push(edit);
-                }
-                else if (edit.normalizedPath &&
-                    targetNorm.endsWith("/" + edit.normalizedPath)) {
-                    matches.push(edit);
-                }
-                else if (targetBase &&
-                    edit.normalizedPath.endsWith("/" + targetBase) &&
-                    edit.normalizedPath.split("/").slice(-2).join("/") ===
-                        targetNorm.split("/").slice(-2).join("/")) {
+                if (edit.normalizedPath === targetNorm || edit.normalizedPath === resolvedTarget) {
                     matches.push(edit);
                 }
             }

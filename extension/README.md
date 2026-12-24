@@ -28,6 +28,10 @@ No MCP rewiring. No cloud upload. No 7-day history lock.
 | Token usage stats across sessions | — | Yes |
 | 3 devices · 72h offline grace · No subscription | — | Yes |
 
+## Session handoffs in 0.1.3
+
+Session packs include the latest recorded assistant reply when available, with a timestamp and session ID. Review quoted conclusions against the current files before resuming. Very large JSONL logs use a bounded window from the beginning and end of the file. The pack flags partial history.
+
 ## Quick Usage
 
 1. Click the **PatchTrail** icon in the Activity Bar to open **File AI Blame** and **Agent Sessions**, or run **`PatchTrail: Open Timeline & Search`** from the Command Palette.
@@ -37,7 +41,7 @@ No MCP rewiring. No cloud upload. No 7-day history lock.
 
 ## Privacy & Security
 
-PatchTrail runs locally inside your editor. External network calls happen **only** if you explicitly click **Activate Pro License Key** or **Deactivate Current Device** (to verify your Creem license key via our minimal proxy). No prompts, diffs, file paths, or usage telemetry ever leave your machine.
+Session indexing and handoff generation run locally. PatchTrail contacts the license service when you activate, revalidate, or deactivate Pro and when the extension starts with a saved license. These requests use the license key and device identifier. A validated license supports up to 72 hours of offline use. Review the generated Markdown before sharing it. Redaction covers recognized patterns.
 
 ## Disclaimer
 

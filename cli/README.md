@@ -1,4 +1,4 @@
-# PatchTrail CLI (`v0.1.2`)
+# PatchTrail CLI (`v0.1.3`)
 
 Zero-dependency, read-only CLI for cross-agent session search, file **AI Blame**, inline **Prose Redline Diff**, and **secret-redacted Handoff Packs** across **Claude Code**, **Codex**, **Gemini CLI**, and **Antigravity**.
 
@@ -46,6 +46,10 @@ patchtrail handoff [--latest | --session <id> | --file <filePath>] [--agent all|
 ```
 
 `--extra-dir` is repeatable (`--extra-dir /path/a --extra-dir /path/b`).
+
+## Session handoffs in 0.1.3
+
+Session packs include the latest recorded assistant reply when available, with a timestamp and session ID. Review quoted conclusions against the current files before resuming. Very large JSONL logs use a bounded window from the beginning and end of the file. The pack flags partial history.
 
 ## Agent Skill
 
