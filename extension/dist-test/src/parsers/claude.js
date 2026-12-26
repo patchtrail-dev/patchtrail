@@ -261,8 +261,13 @@ function parseClaudeSessionFile(filePath) {
 function scanClaudeSessions(extraDirs = []) {
     const dirs = [...defaultClaudeDirs(), ...extraDirs];
     const files = new Set();
+    const warnings = [];
     for (const dir of dirs) {
-        for (const f of (0, utils_1.walkFiles)(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+        const res = (0, utils_1.walkFilesCapped)(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1000);
+        if (res.truncated) {
+            warnings.push(`Claude scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`);
+        }
+        for (const f of res.files) {
             files.add(f);
         }
     }
@@ -272,5 +277,5 @@ function scanClaudeSessions(extraDirs = []) {
         if (s)
             sessions.push(s);
     }
-    return { sessions, scannedFiles: files.size };
+    return { sessions, scannedFiles: files.size, warnings };
 }

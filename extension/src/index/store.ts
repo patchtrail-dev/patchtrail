@@ -4,6 +4,7 @@ import { AgentSession, AgentSource, FileEditEvent, ScanSummary } from "../types"
 import { scanClaudeSessions } from "../parsers/claude";
 import { scanCodexSessions } from "../parsers/codex";
 import { scanGeminiAndAntigravitySessions } from "../parsers/gemini";
+import { scanDshSessions } from "../parsers/dsh";
 import { normalizeFilePath } from "../utils";
 
 export interface VisibilityOptions {
@@ -50,20 +51,35 @@ function indexSessions(sessions: AgentSession[]): AgentSession[] {
 export class SessionStore {
   private sessions: AgentSession[] = [];
   private scannedFiles = 0;
+  private warnings: string[] = [];
 
   public loadFromLocalLogs(extraDirs: string[] = []): ScanSummary {
     const claude = scanClaudeSessions(extraDirs);
     const codex = scanCodexSessions(extraDirs);
     const gem = scanGeminiAndAntigravitySessions(extraDirs);
+    const dsh = scanDshSessions(extraDirs);
 
-    this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
-    this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
+    this.sessions = indexSessions([
+      ...claude.sessions,
+      ...codex.sessions,
+      ...gem.sessions,
+      ...dsh.sessions,
+    ]);
+    this.scannedFiles =
+      claude.scannedFiles + codex.scannedFiles + gem.scannedFiles + dsh.scannedFiles;
+    this.warnings = [
+      ...claude.warnings,
+      ...codex.warnings,
+      ...gem.warnings,
+      ...dsh.warnings,
+    ];
     return this.getSummary();
   }
 
   public setSessionsForTest(sessions: AgentSession[]): void {
     this.sessions = indexSessions(sessions);
     this.scannedFiles = sessions.length;
+    this.warnings = [];
   }
 
   public getSummary(): ScanSummary {
@@ -72,6 +88,7 @@ export class SessionStore {
       codex: { sessions: 0, edits: 0 },
       gemini: { sessions: 0, edits: 0 },
       antigravity: { sessions: 0, edits: 0 },
+      dsh: { sessions: 0, edits: 0 },
     };
     let totalEdits = 0;
     for (const s of this.sessions) {
@@ -84,6 +101,7 @@ export class SessionStore {
       totalEdits,
       byAgent,
       scannedFiles: this.scannedFiles,
+      warnings: [...this.warnings],
     };
   }
 

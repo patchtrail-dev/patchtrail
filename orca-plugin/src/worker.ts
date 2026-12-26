@@ -28,7 +28,7 @@ type FileRow = {
   latestTitle: string
 }
 
-const VALID_AGENTS = new Set(['all', 'claude', 'codex', 'gemini', 'antigravity'])
+const VALID_AGENTS = new Set(['all', 'claude', 'codex', 'gemini', 'antigravity', 'dsh'])
 
 function splitPathParts(rawPath: string): { baseName: string; dirName: string } {
   const norm = String(rawPath || '').replace(/\\/g, '/')
@@ -91,6 +91,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.log(
       `Indexed ${summary.totalSessions} sessions (${summary.totalEdits} edits) from ${summary.scannedFiles} log files.`
     )
+    if (Array.isArray(summary.warnings) && summary.warnings.length > 0) {
+      for (const w of summary.warnings) orca.log(`Warning: ${w}`)
+    }
     await updateStatusBar()
   }
 
@@ -203,6 +206,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         sessionTitle: safeStr(e.sessionTitle, 120),
         filePath: e.filePath,
         tool: e.tool,
+        inferred: Boolean(e.inferred),
         timestamp: e.timestamp,
         promptSummary: safeStr(e.promptSummary, 220),
         patchText: safeStr(e.patchText, 1800),

@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import * as zlib from "node:zlib";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_BIN = path.resolve(__dirname, "..", "bin", "patchtrail.mjs");
@@ -112,7 +113,7 @@ function withFixtures(fn) {
     });
 
   try {
-    fn({ runCli, claudeDir, codexDir, targetDoc, fakeSecret });
+    fn({ runCli, claudeDir, codexDir, targetDoc, fakeSecret, fakeHome, root });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -121,12 +122,12 @@ function withFixtures(fn) {
 test("--help and --version exit 0 with usage and version", () => {
   const helpRes = spawnSync(process.execPath, [CLI_BIN, "--help"], { encoding: "utf8" });
   assert.equal(helpRes.status, 0);
-  assert.match(helpRes.stdout, /patchtrail v0\.1\.3\b/);
+  assert.match(helpRes.stdout, /patchtrail v0\.1\.4\b/);
   assert.match(helpRes.stdout, /Commands:/);
 
   const verRes = spawnSync(process.execPath, [CLI_BIN, "--version"], { encoding: "utf8" });
   assert.equal(verRes.status, 0);
-  assert.equal(verRes.stdout.trim(), "0.1.3");
+  assert.equal(verRes.stdout.trim(), "0.1.4");
 });
 
 test("list --json scans repeatable --extra-dir and returns sorted sessions", () => {
@@ -248,5 +249,142 @@ test("invalid args and missing handoff match exit 1 with stderr error", () => {
     ]);
     assert.equal(missingSession.status, 1);
     assert.match(missingSession.stderr, /session not found/);
+  });
+});
+
+test("list --agent dsh reads DSH session.v4 archives from ~/.dsh/sessions", () => {
+  const zstd = zlib.zstdCompressSync;
+  if (typeof zstd !== "function") return; // Node without zstd support
+  withFixtures(({ runCli, fakeHome, root }) => {
+    const dshDir = path.join(fakeHome, ".dsh", "sessions", "dsh-demo");
+    fs.mkdirSync(dshDir, { recursive: true });
+    const events = [
+      {
+        type: "session",
+        version: 4,
+        id: "dsh-cli-1",
+        createdAt: Date.parse("2026-12-23T09:00:00Z"),
+        cwd: path.join(root, "repo"),
+        delegationDepth: 0,
+      },
+      {
+        type: "user/message",
+        time: Date.parse("2026-12-23T09:00:01Z"),
+        data: {
+          content: [{ type: "text", text: "DSH handoff fixture" }],
+          source: { kind: "user" },
+          role: "user",
+          id: "u1",
+        },
+      },
+      {
+        type: "assistant/message",
+        time: Date.parse("2026-12-23T09:00:02Z"),
+        data: {
+          message: { role: "assistant", content: [{ type: "text", text: "DSH reply done." }] },
+          usage: { inputTokens: 10, outputTokens: 5 },
+        },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(dshDir, "session.v4.jsonl.zstd"),
+      zstd(Buffer.from(events.map((e) => JSON.stringify(e)).join("\n")))
+    );
+    const res = runCli(["list", "--agent", "dsh", "--json"]);
+    assert.equal(res.status, 0, res.stderr);
+    const data = JSON.parse(res.stdout);
+    assert.equal(data.total, 1);
+    assert.equal(data.sessions[0].id, "dsh:dsh-cli-1");
+    assert.equal(data.sessions[0].agent, "dsh");
+    assert.ok(Array.isArray(data.summary.warnings));
+  });
+});
+
+test("blame and handoff expose inferred flag, warnings array, and expanded secret redaction", () => {
+  withFixtures(({ runCli, root }) => {
+    const dir = path.join(root, "dirty-codex");
+    fs.mkdirSync(dir, { recursive: true });
+    const jwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sigabcdef123456";
+    fs.writeFileSync(
+      path.join(dir, "rollout-dirty.jsonl"),
+      [
+        {
+          type: "session_meta",
+          timestamp: "2026-12-26T03:00:00Z",
+          payload: { id: "cx-dirty", cwd: path.join(root, "repo") },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-26T03:00:01Z",
+          payload: {
+            role: "user",
+            content: [{ type: "input_text", text: `DB postgres://u:pass999@db.local/app JWT ${jwt}` }],
+          },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-26T03:00:02Z",
+          payload: {
+            type: "function_call",
+            call_id: "c_fail",
+            name: "exec_command",
+            arguments: JSON.stringify({ cmd: 'Set-Content "ghost.txt" "x"' }),
+          },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-26T03:00:03Z",
+          payload: {
+            type: "function_call_output",
+            call_id: "c_fail",
+            output: "Process exited with code 1\nOutput:\nerror",
+          },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-26T03:00:04Z",
+          payload: {
+            type: "function_call",
+            call_id: "c_ok",
+            name: "exec_command",
+            arguments: JSON.stringify({ cmd: 'Set-Content "real.txt" "ok"' }),
+          },
+        },
+        {
+          type: "response_item",
+          timestamp: "2026-12-26T03:00:05Z",
+          payload: {
+            type: "function_call_output",
+            call_id: "c_ok",
+            output: "Process exited with code 0\nOutput:\n",
+          },
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n")
+    );
+
+    const ghost = path.join(root, "repo", "ghost.txt");
+    const real = path.join(root, "repo", "real.txt");
+    const bGhost = runCli(["blame", ghost, "--extra-dir", dir, "--json"]);
+    assert.equal(bGhost.status, 0, bGhost.stderr);
+    assert.equal(JSON.parse(bGhost.stdout).total, 0);
+
+    const bReal = runCli(["blame", real, "--extra-dir", dir, "--json"]);
+    assert.equal(bReal.status, 0, bReal.stderr);
+    const realData = JSON.parse(bReal.stdout);
+    assert.equal(realData.total, 1);
+    assert.equal(realData.events[0].inferred, true);
+    assert.ok(Array.isArray(realData.warnings));
+
+    const ho = runCli(["handoff", "--session", "cx-dirty", "--extra-dir", dir, "--json"]);
+    assert.equal(ho.status, 0, ho.stderr);
+    const hoData = JSON.parse(ho.stdout);
+    assert.ok(Array.isArray(hoData.warnings));
+    assert.equal(hoData.markdown.includes("pass999"), false);
+    assert.equal(hoData.markdown.includes("sigabcdef123456"), false);
+    assert.match(hoData.markdown, /inferred from shell/);
+    assert.match(hoData.markdown, /best-effort/);
   });
 });

@@ -9,9 +9,9 @@ Local-first, read-only AI coding history, file-level **AI Blame**, cross-agent s
 ## Why PatchTrail
 
 - **100% read-only & local**: Never modifies, moves, or deletes your session files. Zero background heartbeat telemetry.
-- **Native multi-agent support**: Reads local logs from Claude Code (`~/.claude/projects/`), Codex (`~/.codex/sessions/`), standalone Gemini CLI (`~/.gemini/tmp/`), and Antigravity (`transcript.jsonl` / `transcript_full.jsonl`).
+- **Native multi-agent support**: Reads local logs from DSH (`~/.dsh/sessions/`), Claude Code (`~/.claude/projects/`), Codex (`~/.codex/sessions/`), standalone Gemini CLI (`~/.gemini/tmp/`), and Antigravity (`transcript.jsonl` / `transcript_full.jsonl`).
 - **Prose Redline Diff**: Bilingual word/character-level inline diff for Markdown, specs, and prompts (`.md`, `.txt`, `.mdx`, `.rst`, etc.), with one-click toggle to traditional line-by-line code diff.
-- **Secret-redacted Handoff Pack**: One click turns any session or file timeline into a clean Markdown handoff pack with API keys, bearer tokens, and secrets automatically redacted (`[REDACTED]`) — no MCP server rewiring required.
+- **Secret-redacted Handoff Pack**: One click turns any session or file timeline into a clean Markdown handoff pack with common secret patterns (API keys, Bearer tokens, PEM private keys, DB connection URLs, JWTs) redacted (`[REDACTED]`, best-effort — review before sharing) — no MCP server rewiring required.
 - **Zero-server licensing**: Pro unlock uses Creem License Keys routed through your own Cloudflare Worker proxy (`worker/`).
 
 ## Session handoffs in 0.1.3

@@ -176,6 +176,33 @@ function conversationDirectory(filePath) {
         ? path.dirname(path.dirname(dir))
         : dir;
 }
+function isAntigravityToolFailure(resultRow) {
+    if (!resultRow || typeof resultRow !== "object")
+        return false;
+    const r = resultRow;
+    const status = String(r.status || "").toUpperCase();
+    if (/^(ERROR|INVALID|FAILED|CANCELLED|CANCELED|DENIED|REJECTED)$/.test(status)) {
+        return true;
+    }
+    if (typeof r.error === "string" && r.error.trim().length > 0) {
+        return true;
+    }
+    return false;
+}
+function collectAntigravityToolResults(rows, startIdx, count) {
+    const results = [];
+    for (let k = startIdx + 1; k < rows.length && results.length < count; k++) {
+        const next = rows[k];
+        if (!next || typeof next !== "object")
+            continue;
+        const t = String(next.type || "");
+        if (t === "PLANNER_RESPONSE" || t === "USER_INPUT")
+            break;
+        if (t === "GENERIC")
+            results.push(next);
+    }
+    return results;
+}
 function parseAntigravityTranscriptFile(filePath) {
     const rows = (0, utils_1.readJsonlLines)(filePath);
     if (rows.length === 0)
@@ -233,11 +260,16 @@ function parseAntigravityTranscriptFile(filePath) {
             tokens.outputTokens += Number(rec.output_tokens || 0);
             tokens.cacheReadTokens += Number(rec.cache_read_tokens || 0);
             const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+            const toolResults = toolCalls.length
+                ? collectAntigravityToolResults(rows, index, toolCalls.length)
+                : [];
             if (!toolCalls.length && typeof rec.content === "string" && rec.content.trim()) {
                 lastAssistantReply = { text: (0, utils_1.clipBlock)(rec.content.trim(), 8000), timestamp: ts };
             }
-            for (const tcRaw of toolCalls) {
+            for (const [tcIdx, tcRaw] of toolCalls.entries()) {
                 if (!tcRaw || typeof tcRaw !== "object")
+                    continue;
+                if (isAntigravityToolFailure(toolResults[tcIdx]))
                     continue;
                 const tc = tcRaw;
                 const name = String(tc.name || "");
@@ -359,17 +391,26 @@ function parseAntigravityTranscriptFile(filePath) {
     };
 }
 function scanGeminiAndAntigravitySessions(extraDirs = []) {
+    const warnings = [];
     const cliDirs = [...defaultGeminiCliDirs(), ...extraDirs];
     const cliFiles = new Set();
     for (const dir of cliDirs) {
-        for (const f of (0, utils_1.walkFiles)(dir, (fp) => /session-.*\.json$/i.test(path.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/"))) {
+        const res = (0, utils_1.walkFilesCapped)(dir, (fp) => /session-.*\.json$/i.test(path.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/"), 8, 1000);
+        if (res.truncated) {
+            warnings.push(`Gemini CLI scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`);
+        }
+        for (const f of res.files) {
             cliFiles.add(f);
         }
     }
     const agyDirs = [...defaultAntigravityDirs(), ...extraDirs];
     const agyByConv = new Map();
     for (const dir of agyDirs) {
-        for (const f of (0, utils_1.walkFiles)(dir, (fp) => /^transcript(_full)?\.jsonl$/i.test(path.basename(fp)), 8, 500)) {
+        const res = (0, utils_1.walkFilesCapped)(dir, (fp) => /^transcript(_full)?\.jsonl$/i.test(path.basename(fp)), 8, 1000);
+        if (res.truncated) {
+            warnings.push(`Antigravity scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`);
+        }
+        for (const f of res.files) {
             const norm = f.replace(/\\/g, "/");
             const key = (0, utils_1.normalizeFilePath)(conversationDirectory(f));
             const existing = agyByConv.get(key);
@@ -393,5 +434,6 @@ function scanGeminiAndAntigravitySessions(extraDirs = []) {
     return {
         sessions,
         scannedFiles: cliFiles.size + agyByConv.size,
+        warnings,
     };
 }

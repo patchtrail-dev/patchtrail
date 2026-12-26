@@ -13,7 +13,7 @@ No MCP rewiring. No cloud upload. No 7-day history lock.
   - **Codex** (`~/.codex/sessions/` — both `apply_patch` and shell writes)
   - **Standalone Gemini CLI** (`~/.gemini/tmp/`)
   - **Antigravity** (`transcript.jsonl` / `transcript_full.jsonl`)
-- **Secret-redacted Handoff Pack**: Copies a clean Markdown context pack to move work to another agent while automatically stripping API keys and tokens (`sk-`, `AIza`, `ghp_`, `creem_`, `AKIA`, `Bearer`, `x-api-key`) to `[REDACTED]`.
+- **Secret-redacted Handoff Pack**: Copies a clean Markdown context pack to move work to another agent while redacting common secret patterns (`sk-`, `AIza`, `ghp_`, `creem_`, `AKIA`, `cfat_`/`cfut_`, `hf_`, `Bearer`, `x-api-key`, PEM private keys, DB URLs, and JWTs) to `[REDACTED]` (best-effort — always review before sharing).
 - **Clean timeline by default**: Hides noisy subagent runs and probe pings automatically, with a toggle when you want everything.
 
 ## Free vs Pro (No Hostage History)
@@ -27,6 +27,16 @@ No MCP rewiring. No cloud upload. No 7-day history lock.
 | Cross-agent multi-session File Handoff Pack | — | Yes |
 | Token usage stats across sessions | — | Yes |
 | 3 devices · 72h offline grace · No subscription | — | Yes |
+
+- Website & docs: [patchtrail.dev](https://patchtrail.dev)
+- Buy PatchTrail Pro ($14 USD one-time via Creem): [Checkout](https://www.creem.io/product/prod_6tSWdGoR6BuQJLASYDWaAQ)
+
+## What's new in 0.1.4
+
+- Added read-only DSH session log support (`~/.dsh/sessions/`, including zstd check & bounded decoding).
+- Prioritized newest logs (`mtime`) when scan caps are hit and surfaced scan `warnings` in CLI, Webview, and Orca.
+- Filtered failed Codex `exec:write` and Antigravity tool calls to remove false-positive AI Blame entries, marking shell-inferred edits explicitly.
+- Expanded best-effort secret redaction (PEM keys, DB URLs, bare JWTs, Cloudflare/HF tokens) and added website/Pro checkout links above.
 
 ## Session handoffs in 0.1.3
 

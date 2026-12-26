@@ -9,7 +9,7 @@ import {
   readJsonlLines,
   safeTextFromContent,
   truncate,
-  walkFiles,
+  walkFilesCapped,
 } from "../utils";
 
 export function defaultCodexDirs(): string[] {
@@ -159,6 +159,8 @@ function failedPatch(payload: Record<string, unknown>): boolean {
   const exitCode = record(result?.metadata)?.exit_code ?? result?.exit_code;
   if (result?.success === false || (typeof exitCode === "number" && exitCode !== 0)) return true;
   const message = String(result?.output ?? output ?? "").trim();
+  if (/\bProcess exited with code\s+(?!0\b)\d+\b/i.test(message)) return true;
+  if (/\bexit(?:ed with)?\s+code\s*[:=]?\s*(?!0\b)-?\d+\b/i.test(message)) return true;
   return /^(?:apply_patch (?:verification )?failed|failed to (?:find expected lines|read file|apply patch)|patch (?:rejected|failed)|error:)/i.test(message);
 }
 
@@ -327,6 +329,7 @@ export function parseCodexSessionFile(filePath: string): AgentSession | null {
         });
       }
     } else {
+      if (failedCalls.has(String(payload.call_id)) || failedPatch(payload)) continue;
       const snippet = clipBlock(rawArg, 600);
       for (const wf of extractExecWrittenFiles(rawArg)) {
         const fullFp = resolveFilePath(wf, base);
@@ -338,6 +341,7 @@ export function parseCodexSessionFile(filePath: string): AgentSession | null {
           filePath: fullFp,
           normalizedPath: normalizeFilePath(fullFp),
           tool: "exec:write",
+          inferred: true,
           timestamp: ts || fallbackTime,
           promptSummary: lastPrompt,
           beforeSnippet: "",
@@ -389,11 +393,19 @@ export function parseCodexSessionFile(filePath: string): AgentSession | null {
 export function scanCodexSessions(extraDirs: string[] = []): {
   sessions: AgentSession[];
   scannedFiles: number;
+  warnings: string[];
 } {
   const dirs = [...defaultCodexDirs(), ...extraDirs];
   const files = new Set<string>();
+  const warnings: string[] = [];
   for (const dir of dirs) {
-    for (const f of walkFiles(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+    const res = walkFilesCapped(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1000);
+    if (res.truncated) {
+      warnings.push(
+        `Codex scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       files.add(f);
     }
   }
@@ -402,5 +414,5 @@ export function scanCodexSessions(extraDirs: string[] = []): {
     const s = parseCodexSessionFile(f);
     if (s) sessions.push(s);
   }
-  return { sessions, scannedFiles: files.size };
+  return { sessions, scannedFiles: files.size, warnings };
 }

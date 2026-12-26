@@ -148,7 +148,7 @@
       </div>
       <div class="card">
         <h3>Secret-redacted Handoff</h3>
-        <p>Copies a crisp Markdown context pack while stripping <code>sk-</code>, <code>AIza</code>, <code>ghp_</code>, <code>creem_</code>, and Bearer tokens automatically.</p>
+        <p>Copies a crisp Markdown context pack while redacting common secret patterns (<code>sk-</code>, <code>AIza</code>, <code>ghp_</code>, <code>creem_</code>, Bearer/JWT tokens, DB URLs, PEM keys). Best-effort — review before sharing.</p>
       </div>
       <div class="card">
         <h3>Four ecosystems + Orca</h3>
@@ -165,6 +165,7 @@
           <li>File AI Blame sidebar, prose &amp; code diffs</li>
           <li>Cross-agent full-text search</li>
           <li>Single-session secret-redacted handoff copy</li>
+          <li>Custom local log directories (<code>patchtrail.extraLogDirs</code>)</li>
         </ul>
         <a class="btn" id="install" href="https://open-vsx.org/extension/patchtrail-dev/patchtrail">Install from Open VSX</a>
       </div>
@@ -175,8 +176,7 @@
           <li>Everything in Free, forever</li>
           <li>Cross-agent File AI Blame Handoff Pack aggregation</li>
           <li>Token usage stats across sessions</li>
-          <li>Custom log dirs &amp; redaction rule support</li>
-          <li>3 devices · never expires</li>
+          <li>3 devices · 72h offline grace · never expires</li>
         </ul>
         <a class="btn primary" href="https://www.creem.io/product/prod_6tSWdGoR6BuQJLASYDWaAQ">Buy PatchTrail Pro · $14 USD one-time</a>
       </div>

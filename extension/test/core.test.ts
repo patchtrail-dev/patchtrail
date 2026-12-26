@@ -17,6 +17,9 @@ import {
   parseAntigravityTranscriptFile,
   parseGeminiCliSessionFile,
 } from "../src/parsers/gemini";
+import { parseDshSessionFile, scanDshSessions } from "../src/parsers/dsh";
+import { walkFilesCapped } from "../src/utils";
+import * as zlib from "node:zlib";
 
 function withTempDir(fn: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "patchtrail-test-"));
@@ -650,5 +653,282 @@ test("different workspaces and transcript directories keep distinct edits and se
     assert.equal(store.getSessionById(`${edits[0].agent}:${edits[0].sessionId}`)?.title, "one");
     assert.equal(store.getFileBlame("c:/other/src/index.ts").length, 0);
     assert.equal(store.getFileBlame("file:///c:/%zz/index.ts").length, 0);
+  });
+});
+
+test("parses DSH session.v4 archives with edit/write, tokens and assistant reply", () => {
+  const zstd = (zlib as unknown as { zstdCompressSync?: (buf: Buffer) => Buffer }).zstdCompressSync;
+  if (typeof zstd !== "function") return; // Node without zstd support skips this test
+  withTempDir((dir) => {
+    const sessionDir = path.join(dir, "sess-dsh-1");
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const file = path.join(sessionDir, "session.v4.jsonl.zstd");
+    const events = [
+      {
+        type: "session",
+        version: 4,
+        id: "sess-dsh-1",
+        createdAt: Date.parse("2026-12-25T10:00:00Z"),
+        cwd: "H:\\Repo\\Demo",
+        delegationDepth: 0,
+      },
+      {
+        type: "user/message",
+        time: Date.parse("2026-12-25T10:00:01Z"),
+        data: {
+          content: [{ type: "text", text: "Add retry to billing client" }],
+          source: { kind: "user" },
+          role: "user",
+          id: "u1",
+        },
+      },
+      {
+        type: "user/message",
+        time: Date.parse("2026-12-25T10:00:02Z"),
+        data: {
+          content: [{ type: "text", text: "<system-reminder>noise</system-reminder>" }],
+          source: { kind: "runtime-context" },
+          role: "user",
+          id: "u2",
+        },
+      },
+      {
+        type: "assistant/message",
+        time: Date.parse("2026-12-25T10:00:03Z"),
+        data: {
+          message: { role: "assistant", content: [{ type: "reasoning", text: "plan" }] },
+          usage: { inputTokens: 100, outputTokens: 20 },
+        },
+      },
+      {
+        type: "tool/call",
+        time: Date.parse("2026-12-25T10:00:04Z"),
+        data: {
+          callId: "c1",
+          name: "edit",
+          arguments: JSON.stringify({
+            file_path: "src/billing.ts",
+            old_string: "retry = 0",
+            new_string: "retry = 3",
+          }),
+        },
+      },
+      {
+        type: "tool/result",
+        time: Date.parse("2026-12-25T10:00:05Z"),
+        data: {
+          message: {
+            role: "tool",
+            toolCallId: "c1",
+            content: [{ type: "text", text: "ok" }],
+            isError: false,
+          },
+        },
+      },
+      {
+        type: "assistant/message",
+        time: Date.parse("2026-12-25T10:00:06Z"),
+        data: {
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Added retry=3 and left a TODO for backoff." }],
+          },
+          usage: { inputTokens: 50, outputTokens: 30 },
+        },
+      },
+    ];
+    fs.writeFileSync(
+      file,
+      zstd.call(zlib, Buffer.from(events.map((e) => JSON.stringify(e)).join("\n")))
+    );
+    const session = parseDshSessionFile(file);
+    assert.ok(session);
+    assert.equal(session.agent, "dsh");
+    assert.equal(session.id, "dsh:sess-dsh-1");
+    assert.equal(session.turns, 1);
+    assert.equal(session.edits.length, 1);
+    assert.equal(session.edits[0].tool, "edit");
+    assert.match(session.edits[0].patchText, /- retry = 0/);
+    assert.match(session.edits[0].patchText, /\+ retry = 3/);
+    assert.equal(session.tokens.inputTokens, 150);
+    assert.match(session.lastAssistantReply?.text || "", /Added retry=3/);
+  });
+});
+
+test("skips failed Antigravity GENERIC tool results while keeping succeeded siblings", () => {
+  withTempDir((dir) => {
+    const file = path.join(dir, "transcript_full.jsonl");
+    const rows = [
+      {
+        type: "USER_INPUT",
+        created_at: "2026-12-26T01:00:00Z",
+        content: "<USER_REQUEST>Update two files</USER_REQUEST>",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-26T01:00:02Z",
+        tool_calls: [
+          {
+            name: "edit_file",
+            args: { Path: "H:\\repo\\broken.md", Target: "missing", Replacement: "new" },
+          },
+          {
+            name: "write_file",
+            args: { Path: "H:\\repo\\invalid.md", Content: "bad" },
+          },
+          {
+            name: "edit_file",
+            args: { Path: "H:\\repo\\ok.md", Target: "old", Replacement: "new" },
+          },
+        ],
+      },
+      {
+        type: "GENERIC",
+        status: "ERROR",
+        error: "target content not found in the file",
+        content: "Encountered error in step execution",
+      },
+      {
+        type: "GENERIC",
+        status: "INVALID",
+        error: "additional properties 'Overwrites' not allowed",
+        content: "Error invalid tool call",
+      },
+      {
+        type: "GENERIC",
+        status: "DONE",
+        content: "Made 1 replacement in H:\\repo\\ok.md",
+      },
+      {
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-26T01:00:05Z",
+        content: "Only ok.md was updated.",
+      },
+    ];
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n{\"truncated\":");
+    const session = parseAntigravityTranscriptFile(file);
+    assert.ok(session);
+    assert.equal(session.edits.length, 1);
+    assert.equal(session.edits[0].filePath, "H:\\repo\\ok.md");
+    assert.match(session.lastAssistantReply?.text || "", /Only ok\.md/);
+  });
+});
+
+test("skips failed Codex exec:write commands and flags successful ones as inferred", () => {
+  withTempDir((dir) => {
+    const file = path.join(dir, "rollout-exec-dirty.jsonl");
+    const rows = [
+      {
+        type: "session_meta",
+        timestamp: "2026-12-26T02:00:00Z",
+        payload: { id: "cx-exec-dirty", cwd: "H:\\Repo\\中文 dir" },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-12-26T02:00:01Z",
+        payload: { role: "user", content: [{ type: "input_text", text: "Write note files" }] },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-12-26T02:00:02Z",
+        payload: {
+          type: "function_call",
+          call_id: "call_fail",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: 'Set-Content "fail.txt" "nope"' }),
+        },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-12-26T02:00:03Z",
+        payload: {
+          type: "function_call_output",
+          call_id: "call_fail",
+          output: "Chunk ID: 1\nWall time: 0.2s\nProcess exited with code 1\nOutput:\nParserError: boom\n",
+        },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-12-26T02:00:04Z",
+        payload: {
+          type: "function_call",
+          call_id: "call_ok",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: 'Set-Content "ok.txt" "hello"' }),
+        },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-12-26T02:00:05Z",
+        payload: {
+          type: "function_call_output",
+          call_id: "call_ok",
+          output: "Chunk ID: 2\nWall time: 0.2s\nProcess exited with code 0\nOutput:\n",
+        },
+      },
+    ];
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n{\"half_written");
+    const session = parseCodexSessionFile(file);
+    assert.ok(session);
+    assert.equal(session.edits.length, 1);
+    assert.equal(session.edits[0].tool, "exec:write");
+    assert.equal(session.edits[0].inferred, true);
+    assert.match(session.edits[0].normalizedPath, /ok\.txt$/);
+
+    const handoff = buildSessionHandoff(session);
+    assert.match(handoff.markdown, /inferred from shell/);
+    assert.match(handoff.markdown, /best-effort/);
+  });
+});
+
+test("walkFilesCapped prefers newest files by mtime and reports truncation", () => {
+  withTempDir((dir) => {
+    const f1 = path.join(dir, "old.jsonl");
+    const f2 = path.join(dir, "mid.jsonl");
+    const f3 = path.join(dir, "new.jsonl");
+    fs.writeFileSync(f1, "{}");
+    fs.writeFileSync(f2, "{}");
+    fs.writeFileSync(f3, "{}");
+    const now = Date.now() / 1000;
+    fs.utimesSync(f1, now - 300, now - 300);
+    fs.utimesSync(f2, now - 200, now - 200);
+    fs.utimesSync(f3, now - 10, now - 10);
+
+    const res = walkFilesCapped(dir, (fp) => fp.endsWith(".jsonl"), 2, 2);
+    assert.equal(res.truncated, true);
+    assert.equal(res.totalMatched, 3);
+    assert.deepEqual(
+      res.files.map((p) => path.basename(p)),
+      ["new.jsonl", "mid.jsonl"]
+    );
+  });
+});
+
+test("redacts PEM private keys, DB connection URLs, bare JWTs, Cloudflare and HF tokens", () => {
+  const jwt =
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123456";
+  const sample = [
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkeydata\n-----END RSA PRIVATE KEY-----",
+    "DATABASE_URL=postgres://admin:superpass123@db.example.com:5432/prod",
+    "REDIS_URL=rediss://default:redispass@cache.example.com:6379",
+    `JWT=${jwt}`,
+    "CF=cfat_1234567890abcdefghij",
+    "HF=hf_1234567890abcdefghijklmnop",
+  ].join("\n");
+  const { text, redactedCount } = redactSecrets(sample);
+  assert.ok(redactedCount >= 6, `expected >=6 redactions, got ${redactedCount}`);
+  assert.doesNotMatch(text, /MIIEowIBAAKCAQEA/);
+  assert.doesNotMatch(text, /superpass123/);
+  assert.doesNotMatch(text, /redispass/);
+  assert.doesNotMatch(text, /signaturepart123456/);
+  assert.doesNotMatch(text, /cfat_/);
+  assert.doesNotMatch(text, /hf_12345/);
+  assert.match(text, /postgres:\/\/\[REDACTED\]@db\.example\.com:5432\/prod/);
+});
+
+test("scanDshSessions handles missing dir cleanly and returns warnings array", () => {
+  withTempDir((dir) => {
+    const res = scanDshSessions([path.join(dir, "does-not-exist")]);
+    assert.ok(Array.isArray(res.warnings));
   });
 });

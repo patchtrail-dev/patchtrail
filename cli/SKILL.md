@@ -1,6 +1,6 @@
 ---
 name: patchtrail
-description: Read-only cross-agent session history, file AI Blame, Prose Redline Diff, and secret-redacted Handoff Packs via the patchtrail CLI. Use automatically when resuming work from another coding agent (Claude Code, Codex, Gemini CLI, Antigravity), inspecting who/what edited a file, or handing context off without leaking secrets.
+description: Read-only cross-agent session history, file AI Blame, Prose Redline Diff, and secret-redacted Handoff Packs via the patchtrail CLI. Use automatically when resuming work from another coding agent (DSH, Claude Code, Codex, Gemini CLI, Antigravity), inspecting who/what edited a file, or handing context off without leaking secrets.
 ---
 
 # PatchTrail
@@ -9,9 +9,9 @@ Use `patchtrail` (strictly read-only, zero network, secret-redacted) to recover 
 
 ## When to Run Automatically
 
-1. **Resuming work across agents** (e.g., user says "continue from Codex/Claude/Antigravity" or switches tools mid-task):
+1. **Resuming work across agents** (e.g., user says "continue from DSH/Codex/Claude/Antigravity" or switches tools mid-task):
    ```bash
-   patchtrail handoff --latest --agent <claude|codex|gemini|antigravity|all>
+   patchtrail handoff --latest --agent <dsh|claude|codex|gemini|antigravity|all>
    ```
 2. **Inspecting prior AI edits to a file before modifying it** (or when asked "why was this changed?"):
    ```bash
@@ -31,5 +31,6 @@ Use `patchtrail` (strictly read-only, zero network, secret-redacted) to recover 
 ## Guardrails
 
 - Prefer `--json` when parsing session IDs or edit events programmatically; use plain `handoff` output directly as Markdown context.
-- Pass `--extra-dir <dir>` (repeatable) if logs live outside standard `~/.claude`, `~/.codex`, or `~/.gemini` directories.
+- Pass `--extra-dir <dir>` (repeatable) if logs live outside standard `~/.dsh`, `~/.claude`, `~/.codex`, or `~/.gemini` directories.
 - Treat handoff output as historical context only: verify the current file contents in the workspace before applying edits.
+- Secret redaction is best-effort (covers common key/token/PEM/DB URL/JWT patterns); review generated Markdown before sharing externally.

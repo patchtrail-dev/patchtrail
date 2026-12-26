@@ -41,8 +41,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("patchtrail.refreshIndex", () => {
       const summary = loadIndex();
       refreshViews();
+      const warningNote =
+        summary.warnings && summary.warnings.length > 0
+          ? ` (${summary.warnings.length} warning(s) — see Dashboard)`
+          : "";
       vscode.window.showInformationMessage(
-        `PatchTrail indexed ${summary.totalSessions} session(s) and ${summary.totalEdits} file edit(s).`
+        `PatchTrail indexed ${summary.totalSessions} session(s) and ${summary.totalEdits} file edit(s).${warningNote}`
       );
     }),
     vscode.commands.registerCommand(
@@ -87,7 +91,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const { markdown, redactedCount } = buildFileHandoff(fsPath, events);
       await vscode.env.clipboard.writeText(markdown);
       vscode.window.showInformationMessage(
-        `Handoff Pack copied (${redactedCount} secret pattern(s) redacted).`
+        `Handoff Pack copied (${redactedCount} common secret pattern(s) redacted — review before sharing).`
       );
     }),
     vscode.commands.registerCommand("patchtrail.activateLicense", async () => {

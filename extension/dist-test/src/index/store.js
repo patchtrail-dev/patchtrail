@@ -39,6 +39,7 @@ const node_crypto_1 = require("node:crypto");
 const claude_1 = require("../parsers/claude");
 const codex_1 = require("../parsers/codex");
 const gemini_1 = require("../parsers/gemini");
+const dsh_1 = require("../parsers/dsh");
 const utils_1 = require("../utils");
 function absolutePath(filePath, cwd) {
     const normalized = (0, utils_1.normalizeFilePath)(filePath);
@@ -79,17 +80,32 @@ function indexSessions(sessions) {
 class SessionStore {
     sessions = [];
     scannedFiles = 0;
+    warnings = [];
     loadFromLocalLogs(extraDirs = []) {
         const claude = (0, claude_1.scanClaudeSessions)(extraDirs);
         const codex = (0, codex_1.scanCodexSessions)(extraDirs);
         const gem = (0, gemini_1.scanGeminiAndAntigravitySessions)(extraDirs);
-        this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
-        this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
+        const dsh = (0, dsh_1.scanDshSessions)(extraDirs);
+        this.sessions = indexSessions([
+            ...claude.sessions,
+            ...codex.sessions,
+            ...gem.sessions,
+            ...dsh.sessions,
+        ]);
+        this.scannedFiles =
+            claude.scannedFiles + codex.scannedFiles + gem.scannedFiles + dsh.scannedFiles;
+        this.warnings = [
+            ...claude.warnings,
+            ...codex.warnings,
+            ...gem.warnings,
+            ...dsh.warnings,
+        ];
         return this.getSummary();
     }
     setSessionsForTest(sessions) {
         this.sessions = indexSessions(sessions);
         this.scannedFiles = sessions.length;
+        this.warnings = [];
     }
     getSummary() {
         const byAgent = {
@@ -97,6 +113,7 @@ class SessionStore {
             codex: { sessions: 0, edits: 0 },
             gemini: { sessions: 0, edits: 0 },
             antigravity: { sessions: 0, edits: 0 },
+            dsh: { sessions: 0, edits: 0 },
         };
         let totalEdits = 0;
         for (const s of this.sessions) {
@@ -109,6 +126,7 @@ class SessionStore {
             totalEdits,
             byAgent,
             scannedFiles: this.scannedFiles,
+            warnings: [...this.warnings],
         };
     }
     /**

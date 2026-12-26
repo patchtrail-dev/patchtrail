@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "patchtrail",
   "name": "PatchTrail",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Read-only local AI Blame, cross-agent session history (Claude Code, Codex, Gemini CLI, Antigravity), inline diff viewer, and secret-redacted Handoff Packs.",
   "engines": {
     "orca": ">=1.4.259"

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   SessionStore,
   buildSessionHandoff,
@@ -10,7 +12,7 @@ import {
   isProseFile,
 } from "../core.mjs";
 
-const VALID_AGENTS = new Set(["all", "claude", "codex", "gemini", "antigravity"]);
+const VALID_AGENTS = new Set(["all", "claude", "codex", "gemini", "antigravity", "dsh"]);
 
 const packageUrl = new URL("../package.json", import.meta.url);
 const VERSION = JSON.parse(fs.readFileSync(packageUrl, "utf8")).version;
@@ -28,7 +30,7 @@ Commands:
   handoff [options]            Generate a secret-redacted Markdown Handoff Pack
 
 Options:
-  --agent <name>               Filter by agent: all|claude|codex|gemini|antigravity (default: all)
+  --agent <name>               Filter by agent: all|claude|codex|gemini|antigravity|dsh (default: all)
   --limit <n>                  Max sessions to return for list/search (default: 20)
   --include-subagents          Include delegated subagent sessions (list/search)
   --include-noise              Include low-signal probe sessions (list/search)
@@ -118,7 +120,7 @@ function parseArgs(argv) {
         const val = needValue().trim().toLowerCase();
         if (!VALID_AGENTS.has(val)) {
           fail(
-            `invalid --agent "${val}". Expected one of: all, claude, codex, gemini, antigravity.`
+            `invalid --agent "${val}". Expected one of: all, claude, codex, gemini, antigravity, dsh.`
           );
         }
         flags.agent = val;
@@ -347,6 +349,7 @@ function runBlame(store, positionals, flags) {
       filePath: e.filePath,
       normalizedPath: e.normalizedPath,
       tool: e.tool,
+      inferred: Boolean(e.inferred),
       timestamp: e.timestamp,
       timestampIso: new Date(e.timestamp).toISOString(),
       promptSummary: e.promptSummary,
@@ -358,6 +361,7 @@ function runBlame(store, positionals, flags) {
     return row;
   });
 
+  const warnings = store.getSummary().warnings || [];
   if (flags.json) {
     process.stdout.write(
       JSON.stringify(
@@ -367,6 +371,7 @@ function runBlame(store, positionals, flags) {
           prose: flags.prose,
           isProseFile: isProseFile(filePath),
           total: enriched.length,
+          warnings,
           events: enriched,
         },
         null,
@@ -385,8 +390,9 @@ function runBlame(store, positionals, flags) {
     `AI Blame for ${filePath} (${enriched.length} edit event(s)):\n`
   );
   for (const ev of enriched) {
+    const inferredTag = ev.inferred ? " [inferred]" : "";
     process.stdout.write(
-      `\n[${ev.agent}] ${ev.timestampIso}  ${ev.tool}  session:${ev.agent}:${ev.sessionId}\n`
+      `\n[${ev.agent}] ${ev.timestampIso}  ${ev.tool}${inferredTag}  session:${ev.agent}:${ev.sessionId}\n`
     );
     if (ev.promptSummary) {
       process.stdout.write(`  prompt: ${ev.promptSummary}\n`);
@@ -461,12 +467,14 @@ function runHandoff(store, positionals, flags) {
     meta = { mode: "latest", sessionId: latest.id, agent: latest.agent };
   }
 
+  const warnings = store.getSummary().warnings || [];
   if (flags.json) {
     process.stdout.write(
       JSON.stringify(
         {
           ...meta,
           redactedCount: result.redactedCount,
+          warnings,
           markdown: result.markdown,
         },
         null,
@@ -501,7 +509,12 @@ function main() {
   }
 
   const store = new SessionStore();
-  store.loadFromLocalLogs(flags.extraDirs);
+  const scanSummary = store.loadFromLocalLogs(flags.extraDirs);
+  if (!flags.json && Array.isArray(scanSummary.warnings)) {
+    for (const warning of scanSummary.warnings) {
+      process.stderr.write(`patchtrail warning: ${warning}\n`);
+    }
+  }
 
   if (command === "list" || command === "search") {
     runListOrSearch(store, command, positionals, flags);
@@ -509,6 +522,25 @@ function main() {
     runBlame(store, positionals, flags);
   } else if (command === "handoff") {
     runHandoff(store, positionals, flags);
+  }
+
+  // Local-only dogfood counter (no network, no prompts, no file paths).
+  try {
+    if (!process.env.PATCHTRAIL_NO_LOG) {
+      const dir = path.join(os.homedir(), ".patchtrail");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(
+        path.join(dir, "usage.jsonl"),
+        JSON.stringify({
+          ts: Date.now(),
+          cmd: command,
+          agent: flags.agent,
+          version: VERSION,
+        }) + "\n"
+      );
+    }
+  } catch {
+    // Usage logging must never break the read-only CLI.
   }
 }
 

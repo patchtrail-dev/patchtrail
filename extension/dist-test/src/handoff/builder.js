@@ -5,6 +5,14 @@ exports.buildSessionHandoff = buildSessionHandoff;
 exports.buildFileHandoff = buildFileHandoff;
 const utils_1 = require("../utils");
 const SECRET_PATTERNS = [
+    {
+        name: "pem-private-key",
+        regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    },
+    {
+        name: "db-connection-string",
+        regex: /((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/)[^\s:@"'`<>]+:[^\s@"'`<>]+(@[^\s"'`<>]+)/gi,
+    },
     { name: "creem-key", regex: /\bcreem_(?:live|test|lic)_[A-Za-z0-9_-]{8,}\b/gi },
     { name: "openai-anthropic-sk", regex: /\bsk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,}\b/g },
     { name: "google-api-key", regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g },
@@ -13,6 +21,12 @@ const SECRET_PATTERNS = [
     { name: "aws-access-key", regex: /\bAKIA[0-9A-Z]{16}\b/g },
     { name: "slack-token", regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
     { name: "stripe-key", regex: /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+    { name: "cloudflare-token", regex: /\bcf(?:at|ut)_[A-Za-z0-9_-]{16,}\b/g },
+    { name: "hf-token", regex: /\bhf_[A-Za-z0-9]{20,}\b/g },
+    {
+        name: "jwt-token",
+        regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+    },
     { name: "bearer-header", regex: /(Bearer\s+)[A-Za-z0-9._\-+/=]{16,}/gi },
     {
         name: "api-key-header",
@@ -25,7 +39,10 @@ function redactSecrets(input) {
     for (const pat of SECRET_PATTERNS) {
         text = text.replace(pat.regex, (...args) => {
             redactedCount++;
-            // Preserve prefix for key-value / Bearer headers so context stays readable
+            // Preserve prefix for key-value / Bearer headers and connection schemes so context stays readable
+            if (pat.name === "db-connection-string") {
+                return `${args[1]}[REDACTED]${args[2]}`;
+            }
             if (pat.name === "bearer-header" || pat.name === "api-key-header") {
                 return `${args[1]}[REDACTED]`;
             }
@@ -76,7 +93,7 @@ function buildSessionHandoff(session) {
     if (recentEdits.length > 0) {
         lines.push(``, `## Recent Diff Summary`);
         for (const e of recentEdits) {
-            lines.push(`### \`${e.filePath}\` (${e.tool})`);
+            lines.push(`### \`${e.filePath}\` (${e.tool}${e.inferred ? " · inferred from shell" : ""})`);
             lines.push("```diff");
             lines.push((0, utils_1.clipBlock)(e.patchText || "+ [no diff snippet captured]", 600));
             lines.push("```");
@@ -85,7 +102,7 @@ function buildSessionHandoff(session) {
     lines.push(``, `## Next Step Prompt`, "Use the current user request to decide what to continue. Treat the quoted reply and edit records as historical evidence. Verify any relevant state in the current workspace before acting.");
     const joined = lines.join("\n");
     const redacted = redactSecrets(joined);
-    const footer = `\n\n---\n_Generated locally by PatchTrail · ${redacted.redactedCount} secret pattern(s) redacted._`;
+    const footer = `\n\n---\n_Generated locally by PatchTrail · ${redacted.redactedCount} common secret pattern(s) redacted (best-effort — review before sharing)._`;
     return {
         markdown: redacted.text + footer,
         redactedCount: redacted.redactedCount,
@@ -104,7 +121,7 @@ function buildFileHandoff(filePath, events) {
         `## Timeline`,
     ];
     for (const e of recent) {
-        lines.push(`### ${new Date(e.timestamp).toISOString()} · \`${e.agent}\` · ${e.tool}`);
+        lines.push(`### ${new Date(e.timestamp).toISOString()} · \`${e.agent}\` · ${e.tool}${e.inferred ? " (inferred from shell)" : ""}`);
         if (e.promptSummary)
             lines.push(`Prompt: ${e.promptSummary}`);
         if (e.patchText) {
@@ -114,7 +131,7 @@ function buildFileHandoff(filePath, events) {
     const redacted = redactSecrets(lines.join("\n"));
     return {
         markdown: redacted.text +
-            `\n\n---\n_Generated locally by PatchTrail · ${redacted.redactedCount} secret pattern(s) redacted._`,
+            `\n\n---\n_Generated locally by PatchTrail · ${redacted.redactedCount} common secret pattern(s) redacted (best-effort — review before sharing)._`,
         redactedCount: redacted.redactedCount,
     };
 }

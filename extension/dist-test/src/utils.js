@@ -38,6 +38,7 @@ exports.parseTimestamp = parseTimestamp;
 exports.truncate = truncate;
 exports.clipBlock = clipBlock;
 exports.makeUnifiedPreview = makeUnifiedPreview;
+exports.walkFilesCapped = walkFilesCapped;
 exports.walkFiles = walkFiles;
 exports.readJsonlLines = readJsonlLines;
 exports.fileMtimeMs = fileMtimeMs;
@@ -105,12 +106,14 @@ function makeUnifiedPreview(before, after) {
         out.push(`+ ${line}`);
     return out.join("\n");
 }
-function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
-    const results = [];
-    if (!rootDir || !fs.existsSync(rootDir))
-        return results;
+function walkFilesCapped(rootDir, predicate, maxDepth = 8, maxFiles = 400, safetyCeiling = 10000) {
+    const candidates = [];
+    if (!rootDir || !fs.existsSync(rootDir)) {
+        return { files: [], totalMatched: 0, truncated: false };
+    }
+    let ceilingHit = false;
     const stack = [{ dir: rootDir, depth: 0 }];
-    while (stack.length > 0 && results.length < maxFiles) {
+    while (stack.length > 0) {
         const current = stack.pop();
         let entries;
         try {
@@ -120,8 +123,10 @@ function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
             continue;
         }
         for (const entry of entries) {
-            if (results.length >= maxFiles)
+            if (candidates.length >= safetyCeiling) {
+                ceilingHit = true;
                 break;
+            }
             const full = path.join(current.dir, entry.name);
             if (entry.isDirectory()) {
                 if (current.depth < maxDepth && entry.name !== "node_modules" && entry.name !== ".git") {
@@ -129,11 +134,28 @@ function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
                 }
             }
             else if (entry.isFile() && predicate(full)) {
-                results.push(full);
+                candidates.push(full);
             }
         }
+        if (ceilingHit)
+            break;
     }
-    return results;
+    const totalMatched = candidates.length;
+    if (totalMatched <= maxFiles && !ceilingHit) {
+        return { files: candidates, totalMatched, truncated: false };
+    }
+    // Prefer newest sessions by mtime when a scan limit is reached.
+    const ranked = candidates
+        .map((filePath) => ({ filePath, mtime: fileMtimeMs(filePath) }))
+        .sort((a, b) => b.mtime - a.mtime);
+    return {
+        files: ranked.slice(0, maxFiles).map((r) => r.filePath),
+        totalMatched,
+        truncated: ceilingHit || totalMatched > maxFiles,
+    };
+}
+function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
+    return walkFilesCapped(rootDir, predicate, maxDepth, maxFiles).files;
 }
 function readRange(fd, offset, length) {
     const buffer = Buffer.allocUnsafe(length);

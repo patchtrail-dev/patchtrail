@@ -48,6 +48,9 @@ const policy_1 = require("../src/license/policy");
 const claude_1 = require("../src/parsers/claude");
 const codex_1 = require("../src/parsers/codex");
 const gemini_1 = require("../src/parsers/gemini");
+const dsh_1 = require("../src/parsers/dsh");
+const utils_1 = require("../src/utils");
+const zlib = __importStar(require("node:zlib"));
 function withTempDir(fn) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "patchtrail-test-"));
     try {
@@ -623,5 +626,268 @@ function withTempDir(fn) {
         strict_1.default.equal(store.getSessionById(`${edits[0].agent}:${edits[0].sessionId}`)?.title, "one");
         strict_1.default.equal(store.getFileBlame("c:/other/src/index.ts").length, 0);
         strict_1.default.equal(store.getFileBlame("file:///c:/%zz/index.ts").length, 0);
+    });
+});
+(0, node_test_1.default)("parses DSH session.v4 archives with edit/write, tokens and assistant reply", () => {
+    const zstd = zlib.zstdCompressSync;
+    if (typeof zstd !== "function")
+        return; // Node without zstd support skips this test
+    withTempDir((dir) => {
+        const sessionDir = path.join(dir, "sess-dsh-1");
+        fs.mkdirSync(sessionDir, { recursive: true });
+        const file = path.join(sessionDir, "session.v4.jsonl.zstd");
+        const events = [
+            {
+                type: "session",
+                version: 4,
+                id: "sess-dsh-1",
+                createdAt: Date.parse("2026-12-25T10:00:00Z"),
+                cwd: "H:\\Repo\\Demo",
+                delegationDepth: 0,
+            },
+            {
+                type: "user/message",
+                time: Date.parse("2026-12-25T10:00:01Z"),
+                data: {
+                    content: [{ type: "text", text: "Add retry to billing client" }],
+                    source: { kind: "user" },
+                    role: "user",
+                    id: "u1",
+                },
+            },
+            {
+                type: "user/message",
+                time: Date.parse("2026-12-25T10:00:02Z"),
+                data: {
+                    content: [{ type: "text", text: "<system-reminder>noise</system-reminder>" }],
+                    source: { kind: "runtime-context" },
+                    role: "user",
+                    id: "u2",
+                },
+            },
+            {
+                type: "assistant/message",
+                time: Date.parse("2026-12-25T10:00:03Z"),
+                data: {
+                    message: { role: "assistant", content: [{ type: "reasoning", text: "plan" }] },
+                    usage: { inputTokens: 100, outputTokens: 20 },
+                },
+            },
+            {
+                type: "tool/call",
+                time: Date.parse("2026-12-25T10:00:04Z"),
+                data: {
+                    callId: "c1",
+                    name: "edit",
+                    arguments: JSON.stringify({
+                        file_path: "src/billing.ts",
+                        old_string: "retry = 0",
+                        new_string: "retry = 3",
+                    }),
+                },
+            },
+            {
+                type: "tool/result",
+                time: Date.parse("2026-12-25T10:00:05Z"),
+                data: {
+                    message: {
+                        role: "tool",
+                        toolCallId: "c1",
+                        content: [{ type: "text", text: "ok" }],
+                        isError: false,
+                    },
+                },
+            },
+            {
+                type: "assistant/message",
+                time: Date.parse("2026-12-25T10:00:06Z"),
+                data: {
+                    message: {
+                        role: "assistant",
+                        content: [{ type: "text", text: "Added retry=3 and left a TODO for backoff." }],
+                    },
+                    usage: { inputTokens: 50, outputTokens: 30 },
+                },
+            },
+        ];
+        fs.writeFileSync(file, zstd.call(zlib, Buffer.from(events.map((e) => JSON.stringify(e)).join("\n"))));
+        const session = (0, dsh_1.parseDshSessionFile)(file);
+        strict_1.default.ok(session);
+        strict_1.default.equal(session.agent, "dsh");
+        strict_1.default.equal(session.id, "dsh:sess-dsh-1");
+        strict_1.default.equal(session.turns, 1);
+        strict_1.default.equal(session.edits.length, 1);
+        strict_1.default.equal(session.edits[0].tool, "edit");
+        strict_1.default.match(session.edits[0].patchText, /- retry = 0/);
+        strict_1.default.match(session.edits[0].patchText, /\+ retry = 3/);
+        strict_1.default.equal(session.tokens.inputTokens, 150);
+        strict_1.default.match(session.lastAssistantReply?.text || "", /Added retry=3/);
+    });
+});
+(0, node_test_1.default)("skips failed Antigravity GENERIC tool results while keeping succeeded siblings", () => {
+    withTempDir((dir) => {
+        const file = path.join(dir, "transcript_full.jsonl");
+        const rows = [
+            {
+                type: "USER_INPUT",
+                created_at: "2026-12-26T01:00:00Z",
+                content: "<USER_REQUEST>Update two files</USER_REQUEST>",
+            },
+            {
+                type: "PLANNER_RESPONSE",
+                created_at: "2026-12-26T01:00:02Z",
+                tool_calls: [
+                    {
+                        name: "edit_file",
+                        args: { Path: "H:\\repo\\broken.md", Target: "missing", Replacement: "new" },
+                    },
+                    {
+                        name: "write_file",
+                        args: { Path: "H:\\repo\\invalid.md", Content: "bad" },
+                    },
+                    {
+                        name: "edit_file",
+                        args: { Path: "H:\\repo\\ok.md", Target: "old", Replacement: "new" },
+                    },
+                ],
+            },
+            {
+                type: "GENERIC",
+                status: "ERROR",
+                error: "target content not found in the file",
+                content: "Encountered error in step execution",
+            },
+            {
+                type: "GENERIC",
+                status: "INVALID",
+                error: "additional properties 'Overwrites' not allowed",
+                content: "Error invalid tool call",
+            },
+            {
+                type: "GENERIC",
+                status: "DONE",
+                content: "Made 1 replacement in H:\\repo\\ok.md",
+            },
+            {
+                type: "PLANNER_RESPONSE",
+                created_at: "2026-12-26T01:00:05Z",
+                content: "Only ok.md was updated.",
+            },
+        ];
+        fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n{\"truncated\":");
+        const session = (0, gemini_1.parseAntigravityTranscriptFile)(file);
+        strict_1.default.ok(session);
+        strict_1.default.equal(session.edits.length, 1);
+        strict_1.default.equal(session.edits[0].filePath, "H:\\repo\\ok.md");
+        strict_1.default.match(session.lastAssistantReply?.text || "", /Only ok\.md/);
+    });
+});
+(0, node_test_1.default)("skips failed Codex exec:write commands and flags successful ones as inferred", () => {
+    withTempDir((dir) => {
+        const file = path.join(dir, "rollout-exec-dirty.jsonl");
+        const rows = [
+            {
+                type: "session_meta",
+                timestamp: "2026-12-26T02:00:00Z",
+                payload: { id: "cx-exec-dirty", cwd: "H:\\Repo\\中文 dir" },
+            },
+            {
+                type: "response_item",
+                timestamp: "2026-12-26T02:00:01Z",
+                payload: { role: "user", content: [{ type: "input_text", text: "Write note files" }] },
+            },
+            {
+                type: "response_item",
+                timestamp: "2026-12-26T02:00:02Z",
+                payload: {
+                    type: "function_call",
+                    call_id: "call_fail",
+                    name: "exec_command",
+                    arguments: JSON.stringify({ cmd: 'Set-Content "fail.txt" "nope"' }),
+                },
+            },
+            {
+                type: "response_item",
+                timestamp: "2026-12-26T02:00:03Z",
+                payload: {
+                    type: "function_call_output",
+                    call_id: "call_fail",
+                    output: "Chunk ID: 1\nWall time: 0.2s\nProcess exited with code 1\nOutput:\nParserError: boom\n",
+                },
+            },
+            {
+                type: "response_item",
+                timestamp: "2026-12-26T02:00:04Z",
+                payload: {
+                    type: "function_call",
+                    call_id: "call_ok",
+                    name: "exec_command",
+                    arguments: JSON.stringify({ cmd: 'Set-Content "ok.txt" "hello"' }),
+                },
+            },
+            {
+                type: "response_item",
+                timestamp: "2026-12-26T02:00:05Z",
+                payload: {
+                    type: "function_call_output",
+                    call_id: "call_ok",
+                    output: "Chunk ID: 2\nWall time: 0.2s\nProcess exited with code 0\nOutput:\n",
+                },
+            },
+        ];
+        fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n{\"half_written");
+        const session = (0, codex_1.parseCodexSessionFile)(file);
+        strict_1.default.ok(session);
+        strict_1.default.equal(session.edits.length, 1);
+        strict_1.default.equal(session.edits[0].tool, "exec:write");
+        strict_1.default.equal(session.edits[0].inferred, true);
+        strict_1.default.match(session.edits[0].normalizedPath, /ok\.txt$/);
+        const handoff = (0, builder_1.buildSessionHandoff)(session);
+        strict_1.default.match(handoff.markdown, /inferred from shell/);
+        strict_1.default.match(handoff.markdown, /best-effort/);
+    });
+});
+(0, node_test_1.default)("walkFilesCapped prefers newest files by mtime and reports truncation", () => {
+    withTempDir((dir) => {
+        const f1 = path.join(dir, "old.jsonl");
+        const f2 = path.join(dir, "mid.jsonl");
+        const f3 = path.join(dir, "new.jsonl");
+        fs.writeFileSync(f1, "{}");
+        fs.writeFileSync(f2, "{}");
+        fs.writeFileSync(f3, "{}");
+        const now = Date.now() / 1000;
+        fs.utimesSync(f1, now - 300, now - 300);
+        fs.utimesSync(f2, now - 200, now - 200);
+        fs.utimesSync(f3, now - 10, now - 10);
+        const res = (0, utils_1.walkFilesCapped)(dir, (fp) => fp.endsWith(".jsonl"), 2, 2);
+        strict_1.default.equal(res.truncated, true);
+        strict_1.default.equal(res.totalMatched, 3);
+        strict_1.default.deepEqual(res.files.map((p) => path.basename(p)), ["new.jsonl", "mid.jsonl"]);
+    });
+});
+(0, node_test_1.default)("redacts PEM private keys, DB connection URLs, bare JWTs, Cloudflare and HF tokens", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123456";
+    const sample = [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkeydata\n-----END RSA PRIVATE KEY-----",
+        "DATABASE_URL=postgres://admin:superpass123@db.example.com:5432/prod",
+        "REDIS_URL=rediss://default:redispass@cache.example.com:6379",
+        `JWT=${jwt}`,
+        "CF=cfat_1234567890abcdefghij",
+        "HF=hf_1234567890abcdefghijklmnop",
+    ].join("\n");
+    const { text, redactedCount } = (0, builder_1.redactSecrets)(sample);
+    strict_1.default.ok(redactedCount >= 6, `expected >=6 redactions, got ${redactedCount}`);
+    strict_1.default.doesNotMatch(text, /MIIEowIBAAKCAQEA/);
+    strict_1.default.doesNotMatch(text, /superpass123/);
+    strict_1.default.doesNotMatch(text, /redispass/);
+    strict_1.default.doesNotMatch(text, /signaturepart123456/);
+    strict_1.default.doesNotMatch(text, /cfat_/);
+    strict_1.default.doesNotMatch(text, /hf_12345/);
+    strict_1.default.match(text, /postgres:\/\/\[REDACTED\]@db\.example\.com:5432\/prod/);
+});
+(0, node_test_1.default)("scanDshSessions handles missing dir cleanly and returns warnings array", () => {
+    withTempDir((dir) => {
+        const res = (0, dsh_1.scanDshSessions)([path.join(dir, "does-not-exist")]);
+        strict_1.default.ok(Array.isArray(res.warnings));
     });
 });

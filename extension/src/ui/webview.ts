@@ -185,6 +185,7 @@ export class DashboardPanel {
           id: e.id,
           filePath: e.filePath,
           tool: e.tool,
+          inferred: Boolean(e.inferred),
           timestamp: e.timestamp,
           promptSummary: e.promptSummary,
           patchText: e.patchText,
@@ -317,8 +318,9 @@ export class DashboardPanel {
   <button class="pill active" data-agent="all">All</button>
   <button class="pill" data-agent="claude">Claude</button>
   <button class="pill" data-agent="codex">Codex</button>
-  <button class="pill" data-agent="gemini">Gemini CLI</button>
-  <button class="pill" data-agent="antigravity">Antigravity</button>
+          <button class="pill" data-agent="gemini">Gemini CLI</button>
+          <button class="pill" data-agent="antigravity">Antigravity</button>
+          <button class="pill" data-agent="dsh">DSH</button>
   <label class="toggle"><input id="subagentToggle" type="checkbox" /> Subagents</label>
 </div>
 <div class="layout">
@@ -371,6 +373,10 @@ export class DashboardPanel {
   function renderList() {
     const el = document.getElementById("sessionList");
     let html = "";
+    const warnings = (state.summary && Array.isArray(state.summary.warnings)) ? state.summary.warnings : [];
+    for (const w of warnings) {
+      html += '<div class="banner">Warning: ' + esc(w) + '</div>';
+    }
     if (!document.getElementById("subagentToggle").checked && (state.filteredSubagents > 0 || state.filteredNoise > 0)) {
       html += '<div class="banner">Hiding ' + esc(state.filteredSubagents) + ' subagent(s) and ' + esc(state.filteredNoise) + ' probe noise.</div>';
     }
@@ -432,7 +438,7 @@ export class DashboardPanel {
         const mode = diffModes[key] || (e.isProse ? "prose" : "code");
         html += '<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">'
           + '<div class="meta" style="justify-content:space-between;align-items:center;">'
-          + '<span><code>' + esc(e.filePath) + '</code> · ' + esc(e.tool) + '</span>'
+          + '<span><code>' + esc(e.filePath) + '</code> · ' + esc(e.tool) + (e.inferred ? ' (inferred)' : '') + '</span>'
           + '<div style="display:flex;gap:6px;align-items:center;">'
           + '<span class="diff-toggle">'
           + '<button class="diffModeBtn' + (mode === "prose" ? " active" : "") + '" data-key="' + esc(key) + '" data-mode="prose">Prose</button>'

@@ -10,7 +10,7 @@ import {
   readJsonlLines,
   safeTextFromContent,
   truncate,
-  walkFiles,
+  walkFilesCapped,
 } from "../utils";
 
 export function defaultClaudeDirs(): string[] {
@@ -233,11 +233,19 @@ export function parseClaudeSessionFile(filePath: string): AgentSession | null {
 export function scanClaudeSessions(extraDirs: string[] = []): {
   sessions: AgentSession[];
   scannedFiles: number;
+  warnings: string[];
 } {
   const dirs = [...defaultClaudeDirs(), ...extraDirs];
   const files = new Set<string>();
+  const warnings: string[] = [];
   for (const dir of dirs) {
-    for (const f of walkFiles(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+    const res = walkFilesCapped(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1000);
+    if (res.truncated) {
+      warnings.push(
+        `Claude scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       files.add(f);
     }
   }
@@ -246,5 +254,5 @@ export function scanClaudeSessions(extraDirs: string[] = []): {
     const s = parseClaudeSessionFile(f);
     if (s) sessions.push(s);
   }
-  return { sessions, scannedFiles: files.size };
+  return { sessions, scannedFiles: files.size, warnings };
 }

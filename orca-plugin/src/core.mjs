@@ -1,5 +1,5 @@
 // src/index/store.ts
-import * as path5 from "node:path";
+import * as path6 from "node:path";
 import { createHash } from "node:crypto";
 
 // src/parsers/claude.ts
@@ -57,11 +57,14 @@ function makeUnifiedPreview(before, after) {
   for (const line of aLines) out.push(`+ ${line}`);
   return out.join("\n");
 }
-function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
-  const results = [];
-  if (!rootDir || !fs.existsSync(rootDir)) return results;
+function walkFilesCapped(rootDir, predicate, maxDepth = 8, maxFiles = 400, safetyCeiling = 1e4) {
+  const candidates = [];
+  if (!rootDir || !fs.existsSync(rootDir)) {
+    return { files: [], totalMatched: 0, truncated: false };
+  }
+  let ceilingHit = false;
   const stack = [{ dir: rootDir, depth: 0 }];
-  while (stack.length > 0 && results.length < maxFiles) {
+  while (stack.length > 0) {
     const current = stack.pop();
     let entries;
     try {
@@ -70,18 +73,31 @@ function walkFiles(rootDir, predicate, maxDepth = 8, maxFiles = 400) {
       continue;
     }
     for (const entry of entries) {
-      if (results.length >= maxFiles) break;
+      if (candidates.length >= safetyCeiling) {
+        ceilingHit = true;
+        break;
+      }
       const full = path.join(current.dir, entry.name);
       if (entry.isDirectory()) {
         if (current.depth < maxDepth && entry.name !== "node_modules" && entry.name !== ".git") {
           stack.push({ dir: full, depth: current.depth + 1 });
         }
       } else if (entry.isFile() && predicate(full)) {
-        results.push(full);
+        candidates.push(full);
       }
     }
+    if (ceilingHit) break;
   }
-  return results;
+  const totalMatched = candidates.length;
+  if (totalMatched <= maxFiles && !ceilingHit) {
+    return { files: candidates, totalMatched, truncated: false };
+  }
+  const ranked = candidates.map((filePath) => ({ filePath, mtime: fileMtimeMs(filePath) })).sort((a, b) => b.mtime - a.mtime);
+  return {
+    files: ranked.slice(0, maxFiles).map((r) => r.filePath),
+    totalMatched,
+    truncated: ceilingHit || totalMatched > maxFiles
+  };
 }
 function readRange(fd, offset, length) {
   const buffer = Buffer.allocUnsafe(length);
@@ -364,8 +380,15 @@ function parseClaudeSessionFile(filePath) {
 function scanClaudeSessions(extraDirs = []) {
   const dirs = [...defaultClaudeDirs(), ...extraDirs];
   const files = /* @__PURE__ */ new Set();
+  const warnings = [];
   for (const dir of dirs) {
-    for (const f of walkFiles(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+    const res = walkFilesCapped(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1e3);
+    if (res.truncated) {
+      warnings.push(
+        `Claude scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       files.add(f);
     }
   }
@@ -374,7 +397,7 @@ function scanClaudeSessions(extraDirs = []) {
     const s = parseClaudeSessionFile(f);
     if (s) sessions.push(s);
   }
-  return { sessions, scannedFiles: files.size };
+  return { sessions, scannedFiles: files.size, warnings };
 }
 
 // src/parsers/codex.ts
@@ -499,6 +522,8 @@ function failedPatch(payload) {
   const exitCode = record(result?.metadata)?.exit_code ?? result?.exit_code;
   if (result?.success === false || typeof exitCode === "number" && exitCode !== 0) return true;
   const message = String(result?.output ?? output ?? "").trim();
+  if (/\bProcess exited with code\s+(?!0\b)\d+\b/i.test(message)) return true;
+  if (/\bexit(?:ed with)?\s+code\s*[:=]?\s*(?!0\b)-?\d+\b/i.test(message)) return true;
   return /^(?:apply_patch (?:verification )?failed|failed to (?:find expected lines|read file|apply patch)|patch (?:rejected|failed)|error:)/i.test(message);
 }
 function parseCodexSessionFile(filePath) {
@@ -645,6 +670,7 @@ function parseCodexSessionFile(filePath) {
         });
       }
     } else {
+      if (failedCalls.has(String(payload.call_id)) || failedPatch(payload)) continue;
       const snippet = clipBlock(rawArg, 600);
       for (const wf of extractExecWrittenFiles(rawArg)) {
         const fullFp = resolveFilePath(wf, base);
@@ -656,6 +682,7 @@ function parseCodexSessionFile(filePath) {
           filePath: fullFp,
           normalizedPath: normalizeFilePath(fullFp),
           tool: "exec:write",
+          inferred: true,
           timestamp: ts || fallbackTime,
           promptSummary: lastPrompt,
           beforeSnippet: "",
@@ -700,8 +727,15 @@ function parseCodexSessionFile(filePath) {
 function scanCodexSessions(extraDirs = []) {
   const dirs = [...defaultCodexDirs(), ...extraDirs];
   const files = /* @__PURE__ */ new Set();
+  const warnings = [];
   for (const dir of dirs) {
-    for (const f of walkFiles(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+    const res = walkFilesCapped(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1e3);
+    if (res.truncated) {
+      warnings.push(
+        `Codex scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       files.add(f);
     }
   }
@@ -710,7 +744,7 @@ function scanCodexSessions(extraDirs = []) {
     const s = parseCodexSessionFile(f);
     if (s) sessions.push(s);
   }
-  return { sessions, scannedFiles: files.size };
+  return { sessions, scannedFiles: files.size, warnings };
 }
 
 // src/parsers/gemini.ts
@@ -834,6 +868,29 @@ function conversationDirectory(filePath) {
   const dir = path4.dirname(filePath);
   return path4.basename(dir) === "logs" && path4.basename(path4.dirname(dir)) === ".system_generated" ? path4.dirname(path4.dirname(dir)) : dir;
 }
+function isAntigravityToolFailure(resultRow) {
+  if (!resultRow || typeof resultRow !== "object") return false;
+  const r = resultRow;
+  const status = String(r.status || "").toUpperCase();
+  if (/^(ERROR|INVALID|FAILED|CANCELLED|CANCELED|DENIED|REJECTED)$/.test(status)) {
+    return true;
+  }
+  if (typeof r.error === "string" && r.error.trim().length > 0) {
+    return true;
+  }
+  return false;
+}
+function collectAntigravityToolResults(rows, startIdx, count) {
+  const results = [];
+  for (let k = startIdx + 1; k < rows.length && results.length < count; k++) {
+    const next = rows[k];
+    if (!next || typeof next !== "object") continue;
+    const t = String(next.type || "");
+    if (t === "PLANNER_RESPONSE" || t === "USER_INPUT") break;
+    if (t === "GENERIC") results.push(next);
+  }
+  return results;
+}
 function parseAntigravityTranscriptFile(filePath) {
   const rows = readJsonlLines(filePath);
   if (rows.length === 0) return null;
@@ -885,11 +942,13 @@ function parseAntigravityTranscriptFile(filePath) {
       tokens.outputTokens += Number(rec.output_tokens || 0);
       tokens.cacheReadTokens += Number(rec.cache_read_tokens || 0);
       const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+      const toolResults = toolCalls.length ? collectAntigravityToolResults(rows, index, toolCalls.length) : [];
       if (!toolCalls.length && typeof rec.content === "string" && rec.content.trim()) {
         lastAssistantReply = { text: clipBlock(rec.content.trim(), 8e3), timestamp: ts };
       }
-      for (const tcRaw of toolCalls) {
+      for (const [tcIdx, tcRaw] of toolCalls.entries()) {
         if (!tcRaw || typeof tcRaw !== "object") continue;
+        if (isAntigravityToolFailure(toolResults[tcIdx])) continue;
         const tc = tcRaw;
         const name = String(tc.name || "");
         const args = tc.args && typeof tc.args === "object" ? tc.args : null;
@@ -997,25 +1056,40 @@ function parseAntigravityTranscriptFile(filePath) {
   };
 }
 function scanGeminiAndAntigravitySessions(extraDirs = []) {
+  const warnings = [];
   const cliDirs = [...defaultGeminiCliDirs(), ...extraDirs];
   const cliFiles = /* @__PURE__ */ new Set();
   for (const dir of cliDirs) {
-    for (const f of walkFiles(
+    const res = walkFilesCapped(
       dir,
-      (fp) => /session-.*\.json$/i.test(path4.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/")
-    )) {
+      (fp) => /session-.*\.json$/i.test(path4.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/"),
+      8,
+      1e3
+    );
+    if (res.truncated) {
+      warnings.push(
+        `Gemini CLI scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       cliFiles.add(f);
     }
   }
   const agyDirs = [...defaultAntigravityDirs(), ...extraDirs];
   const agyByConv = /* @__PURE__ */ new Map();
   for (const dir of agyDirs) {
-    for (const f of walkFiles(
+    const res = walkFilesCapped(
       dir,
       (fp) => /^transcript(_full)?\.jsonl$/i.test(path4.basename(fp)),
       8,
-      500
-    )) {
+      1e3
+    );
+    if (res.truncated) {
+      warnings.push(
+        `Antigravity scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       const norm = f.replace(/\\/g, "/");
       const key = normalizeFilePath(conversationDirectory(f));
       const existing = agyByConv.get(key);
@@ -1035,8 +1109,353 @@ function scanGeminiAndAntigravitySessions(extraDirs = []) {
   }
   return {
     sessions,
-    scannedFiles: cliFiles.size + agyByConv.size
+    scannedFiles: cliFiles.size + agyByConv.size,
+    warnings
   };
+}
+
+// src/parsers/dsh.ts
+import * as fs3 from "node:fs";
+import * as os4 from "node:os";
+import * as path5 from "node:path";
+import * as zlib from "node:zlib";
+function defaultDshDirs() {
+  return [path5.join(os4.homedir(), ".dsh", "sessions")];
+}
+var MAX_DSH_COMPRESSED_BYTES = 16 * 1024 * 1024;
+var MAX_DSH_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+var MAX_DSH_PARSE_BYTES = 12 * 1024 * 1024;
+function isZstdSupported() {
+  return typeof zlib.zstdDecompressSync === "function";
+}
+function zstdDecompress(buf) {
+  const fn = zlib.zstdDecompressSync;
+  if (typeof fn !== "function") return null;
+  try {
+    return fn.call(zlib, buf, { maxOutputLength: MAX_DSH_DECOMPRESSED_BYTES });
+  } catch {
+    try {
+      return fn.call(zlib, buf);
+    } catch {
+      return null;
+    }
+  }
+}
+function record2(value) {
+  return value && typeof value === "object" ? value : void 0;
+}
+function contentText(content) {
+  const parts = Array.isArray(content) ? content : [content];
+  const visible = parts.filter((part) => {
+    const type = String(record2(part)?.type || "text").toLowerCase();
+    return type === "text";
+  });
+  return safeTextFromContent(visible).replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
+}
+var INTERNAL_PROMPT_PREFIXES = [
+  "[dsh-mnemon:",
+  "Agent lead sent a message:",
+  "The saved chat history below provides context"
+];
+function isInternalPrompt(text) {
+  return INTERNAL_PROMPT_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+function parseDshChunk(rows, chunk) {
+  const text = chunk.toString("utf8");
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.includes('"type":"')) continue;
+    if (!/"type":"(session|user\/message|assistant\/message|tool\/call|tool\/result)"/.test(trimmed)) {
+      continue;
+    }
+    try {
+      rows.push(JSON.parse(trimmed));
+    } catch {
+    }
+  }
+}
+function readDshLines(filePath) {
+  if (!isZstdSupported()) {
+    return { rows: [], historyTruncated: false, skippedReason: "unsupported-zstd" };
+  }
+  let stat;
+  try {
+    stat = fs3.statSync(filePath);
+  } catch {
+    return { rows: [], historyTruncated: false };
+  }
+  if (stat.size > MAX_DSH_COMPRESSED_BYTES) {
+    return { rows: [], historyTruncated: true, skippedReason: "oversized" };
+  }
+  let buf;
+  try {
+    buf = fs3.readFileSync(filePath);
+  } catch {
+    return { rows: [], historyTruncated: false };
+  }
+  const decompressed = zstdDecompress(buf);
+  if (!decompressed) {
+    return { rows: [], historyTruncated: false };
+  }
+  const rows = [];
+  if (decompressed.length <= MAX_DSH_PARSE_BYTES) {
+    parseDshChunk(rows, decompressed);
+    return { rows, historyTruncated: false };
+  }
+  const headBytes = Math.min(1024 * 1024, Math.floor(MAX_DSH_PARSE_BYTES / 4));
+  const tailBytes = MAX_DSH_PARSE_BYTES - headBytes;
+  const head = decompressed.subarray(0, headBytes);
+  const headEnd = head.lastIndexOf(10);
+  if (headEnd >= 0) parseDshChunk(rows, head.subarray(0, headEnd + 1));
+  const tailStart = rows.length;
+  const tail = decompressed.subarray(decompressed.length - tailBytes);
+  const tailNewline = tail.indexOf(10);
+  if (tailNewline >= 0) parseDshChunk(rows, tail.subarray(tailNewline + 1));
+  return { rows, historyTruncated: true, tailStart };
+}
+function parseDshSessionFile(filePath) {
+  const { rows, historyTruncated, tailStart } = readDshLines(filePath);
+  if (rows.length === 0) return null;
+  const fallbackTime = fileMtimeMs(filePath);
+  let sessionId = path5.basename(path5.dirname(filePath));
+  let cwd = "";
+  let startedAt = Number.MAX_SAFE_INTEGER;
+  let updatedAt = 0;
+  let isSubagent = false;
+  const userPrompts = [];
+  let lastPrompt = "";
+  let lastAssistantReply;
+  const edits = [];
+  const tokens = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0
+  };
+  const failedCalls = /* @__PURE__ */ new Set();
+  const seenPromptIds = /* @__PURE__ */ new Set();
+  for (const [index, raw] of rows.entries()) {
+    if (index === tailStart) {
+      lastPrompt = "";
+      lastAssistantReply = void 0;
+    }
+    const rec = record2(raw);
+    if (!rec) continue;
+    if (rec.type === "tool/result") {
+      const message = record2(record2(rec.data)?.message);
+      const callId = message?.toolCallId;
+      if (typeof callId === "string" && message?.isError === true) failedCalls.add(callId);
+    }
+  }
+  for (const [index, raw] of rows.entries()) {
+    if (index === tailStart) {
+      lastPrompt = "";
+      lastAssistantReply = void 0;
+    }
+    const rec = record2(raw);
+    if (!rec) continue;
+    const type = String(rec.type || "");
+    const ts = parseTimestamp(rec.time, 0);
+    if (type === "session") {
+      if (typeof rec.id === "string" && rec.id) sessionId = rec.id;
+      if (typeof rec.cwd === "string") cwd = rec.cwd;
+      isSubagent = Number(rec.delegationDepth || 0) > 0;
+      const created = parseTimestamp(rec.createdAt, 0);
+      if (created > 0) {
+        startedAt = Math.min(startedAt, created);
+        updatedAt = Math.max(updatedAt, created);
+      }
+      continue;
+    }
+    if (ts > 0) {
+      startedAt = Math.min(startedAt, ts);
+      updatedAt = Math.max(updatedAt, ts);
+    }
+    const data = record2(rec.data);
+    if (!data) continue;
+    if (type === "user/message") {
+      const source = record2(data.source);
+      const kind = String(source?.kind || "");
+      if (kind !== "user" && kind !== "agent-message") continue;
+      const text = contentText(data.content);
+      if (!text || isInternalPrompt(text)) continue;
+      const promptId = typeof data.id === "string" ? data.id : "";
+      if (promptId && seenPromptIds.has(promptId)) continue;
+      if (promptId) seenPromptIds.add(promptId);
+      lastPrompt = truncate(text, 220);
+      userPrompts.push(lastPrompt);
+      continue;
+    }
+    if (type === "assistant/message") {
+      const message = record2(data.message);
+      const usage = record2(data.usage);
+      if (usage) {
+        tokens.inputTokens += Number(usage.inputTokens || 0);
+        tokens.outputTokens += Number(usage.outputTokens || 0);
+        tokens.cacheReadTokens += Number(usage.cacheReadTokens || 0);
+        tokens.cacheWriteTokens += Number(usage.cacheWriteTokens || 0);
+      }
+      const content = Array.isArray(message?.content) ? message.content : [];
+      const reply = contentText(content);
+      if (reply) {
+        lastAssistantReply = { text: clipBlock(reply, 8e3), timestamp: ts || fallbackTime };
+      }
+      continue;
+    }
+    if (type === "tool/call") {
+      const callId = String(data.callId || "");
+      if (callId && failedCalls.has(callId)) continue;
+      const name = String(data.name || "");
+      if (name !== "edit" && name !== "write" && name !== "apply_patch") continue;
+      let args;
+      const rawArgs = data.arguments;
+      if (typeof rawArgs === "string") {
+        try {
+          args = record2(JSON.parse(rawArgs));
+        } catch {
+          args = void 0;
+        }
+      } else {
+        args = record2(rawArgs);
+      }
+      if (!args) continue;
+      const at = ts || fallbackTime;
+      const baseSessionId = sessionId;
+      if (name === "edit") {
+        const fp = String(args.file_path || "");
+        if (!fp) continue;
+        const before = clipBlock(String(args.old_string ?? ""));
+        const after = clipBlock(String(args.new_string ?? ""));
+        edits.push({
+          id: `dsh:${baseSessionId}:${edits.length}`,
+          agent: "dsh",
+          sessionId: baseSessionId,
+          sessionTitle: userPrompts[0] || baseSessionId,
+          filePath: fp,
+          normalizedPath: normalizeFilePath(fp),
+          tool: "edit",
+          timestamp: at,
+          promptSummary: lastPrompt,
+          beforeSnippet: before,
+          afterSnippet: after,
+          patchText: makeUnifiedPreview(before, after)
+        });
+      } else if (name === "write") {
+        const fp = String(args.file_path || "");
+        if (!fp) continue;
+        const after = clipBlock(String(args.content ?? ""));
+        edits.push({
+          id: `dsh:${baseSessionId}:${edits.length}`,
+          agent: "dsh",
+          sessionId: baseSessionId,
+          sessionTitle: userPrompts[0] || baseSessionId,
+          filePath: fp,
+          normalizedPath: normalizeFilePath(fp),
+          tool: "write",
+          timestamp: at,
+          promptSummary: lastPrompt,
+          beforeSnippet: "",
+          afterSnippet: after,
+          patchText: makeUnifiedPreview("", after)
+        });
+      } else {
+        const patch = String(args.input ?? "");
+        if (!patch) continue;
+        for (const pf of parseApplyPatchText(patch)) {
+          edits.push({
+            id: `dsh:${baseSessionId}:${edits.length}`,
+            agent: "dsh",
+            sessionId: baseSessionId,
+            sessionTitle: userPrompts[0] || baseSessionId,
+            filePath: pf.filePath,
+            normalizedPath: normalizeFilePath(pf.filePath),
+            tool: `apply_patch:${pf.action}`,
+            timestamp: at,
+            promptSummary: lastPrompt,
+            beforeSnippet: "",
+            afterSnippet: "",
+            patchText: pf.patchText
+          });
+        }
+      }
+    }
+  }
+  const turns = userPrompts.length;
+  if (turns === 0 && edits.length === 0) return null;
+  if (startedAt === Number.MAX_SAFE_INTEGER) startedAt = fallbackTime;
+  if (updatedAt === 0) updatedAt = fallbackTime;
+  const title = truncate(userPrompts[0] || `DSH ${sessionId.slice(0, 8)}`, 90);
+  for (const e of edits) e.sessionTitle = title;
+  const isNoise = edits.length === 0 && turns <= 1 && /^(reply\b|pong\b|ok\b|\[orca:.*first run|请只回复一行)/i.test(title.trim());
+  const searchableText = [title, cwd, ...userPrompts, ...edits.map((e) => e.filePath)].join("\n").toLowerCase();
+  return {
+    id: `dsh:${sessionId}`,
+    agent: "dsh",
+    title,
+    cwd,
+    branch: "",
+    startedAt,
+    updatedAt,
+    turns,
+    userPrompts,
+    lastAssistantReply,
+    historyTruncated: historyTruncated || void 0,
+    isSubagent,
+    isNoise,
+    edits,
+    tokens,
+    sourceFile: filePath,
+    searchableText
+  };
+}
+function scanDshSessions(extraDirs = []) {
+  const dirs = [...defaultDshDirs(), ...extraDirs];
+  const files = /* @__PURE__ */ new Set();
+  const warnings = [];
+  let truncatedDirs = 0;
+  for (const dir of dirs) {
+    const res = walkFilesCapped(
+      dir,
+      (fp) => /^session\.v4\.jsonl\.zstd$/i.test(path5.basename(fp)),
+      6,
+      2e3
+    );
+    if (res.truncated) {
+      truncatedDirs++;
+      warnings.push(
+        `DSH scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ archives).`
+      );
+    }
+    for (const f of res.files) {
+      files.add(f);
+    }
+  }
+  if (files.size > 0 && !isZstdSupported()) {
+    warnings.push(
+      `DSH (.zstd) logs skipped: ${files.size} archive(s) found, but Node >= 22.15 is required (current ${process.version}).`
+    );
+    return { sessions: [], scannedFiles: files.size, warnings };
+  }
+  let skippedOversized = 0;
+  const sessions = [];
+  for (const f of files) {
+    try {
+      if (fs3.statSync(f).size > MAX_DSH_COMPRESSED_BYTES) {
+        skippedOversized++;
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const s = parseDshSessionFile(f);
+    if (s) sessions.push(s);
+  }
+  if (skippedOversized > 0) {
+    warnings.push(
+      `Skipped ${skippedOversized} oversized DSH archive(s) larger than ${Math.round(MAX_DSH_COMPRESSED_BYTES / (1024 * 1024))} MiB compressed.`
+    );
+  }
+  return { sessions, scannedFiles: files.size, warnings };
 }
 
 // src/index/store.ts
@@ -1044,7 +1463,7 @@ function absolutePath(filePath, cwd) {
   const normalized = normalizeFilePath(filePath);
   if (/^(?:[a-z]:)?\//i.test(normalized) || !cwd || !normalized) return normalized;
   const base = normalizeFilePath(cwd);
-  const paths = /^(?:[a-z]:|\/\/)/i.test(base) ? path5.win32 : path5.posix;
+  const paths = /^(?:[a-z]:|\/\/)/i.test(base) ? path6.win32 : path6.posix;
   return normalizeFilePath(paths.join(base, normalized));
 }
 function indexSessions(sessions) {
@@ -1065,7 +1484,7 @@ function indexSessions(sessions) {
     seenIds.add(session.id);
     for (const edit of session.edits) {
       edit.normalizedPath = absolutePath(edit.filePath, session.cwd);
-      if (session.cwd && !path5.win32.isAbsolute(edit.filePath) && !/^file:/i.test(edit.filePath)) {
+      if (session.cwd && !path6.win32.isAbsolute(edit.filePath) && !/^file:/i.test(edit.filePath)) {
         edit.filePath = edit.normalizedPath;
       }
     }
@@ -1076,24 +1495,39 @@ function indexSessions(sessions) {
 var SessionStore = class {
   sessions = [];
   scannedFiles = 0;
+  warnings = [];
   loadFromLocalLogs(extraDirs = []) {
     const claude = scanClaudeSessions(extraDirs);
     const codex = scanCodexSessions(extraDirs);
     const gem = scanGeminiAndAntigravitySessions(extraDirs);
-    this.sessions = indexSessions([...claude.sessions, ...codex.sessions, ...gem.sessions]);
-    this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles;
+    const dsh = scanDshSessions(extraDirs);
+    this.sessions = indexSessions([
+      ...claude.sessions,
+      ...codex.sessions,
+      ...gem.sessions,
+      ...dsh.sessions
+    ]);
+    this.scannedFiles = claude.scannedFiles + codex.scannedFiles + gem.scannedFiles + dsh.scannedFiles;
+    this.warnings = [
+      ...claude.warnings,
+      ...codex.warnings,
+      ...gem.warnings,
+      ...dsh.warnings
+    ];
     return this.getSummary();
   }
   setSessionsForTest(sessions) {
     this.sessions = indexSessions(sessions);
     this.scannedFiles = sessions.length;
+    this.warnings = [];
   }
   getSummary() {
     const byAgent = {
       claude: { sessions: 0, edits: 0 },
       codex: { sessions: 0, edits: 0 },
       gemini: { sessions: 0, edits: 0 },
-      antigravity: { sessions: 0, edits: 0 }
+      antigravity: { sessions: 0, edits: 0 },
+      dsh: { sessions: 0, edits: 0 }
     };
     let totalEdits = 0;
     for (const s of this.sessions) {
@@ -1105,7 +1539,8 @@ var SessionStore = class {
       totalSessions: this.sessions.length,
       totalEdits,
       byAgent,
-      scannedFiles: this.scannedFiles
+      scannedFiles: this.scannedFiles,
+      warnings: [...this.warnings]
     };
   }
   /**
@@ -1178,6 +1613,14 @@ var SessionStore = class {
 
 // src/handoff/builder.ts
 var SECRET_PATTERNS = [
+  {
+    name: "pem-private-key",
+    regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g
+  },
+  {
+    name: "db-connection-string",
+    regex: /((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/)[^\s:@"'`<>]+:[^\s@"'`<>]+(@[^\s"'`<>]+)/gi
+  },
   { name: "creem-key", regex: /\bcreem_(?:live|test|lic)_[A-Za-z0-9_-]{8,}\b/gi },
   { name: "openai-anthropic-sk", regex: /\bsk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,}\b/g },
   { name: "google-api-key", regex: /\bAIza[0-9A-Za-z_-]{20,}\b/g },
@@ -1186,6 +1629,12 @@ var SECRET_PATTERNS = [
   { name: "aws-access-key", regex: /\bAKIA[0-9A-Z]{16}\b/g },
   { name: "slack-token", regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
   { name: "stripe-key", regex: /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  { name: "cloudflare-token", regex: /\bcf(?:at|ut)_[A-Za-z0-9_-]{16,}\b/g },
+  { name: "hf-token", regex: /\bhf_[A-Za-z0-9]{20,}\b/g },
+  {
+    name: "jwt-token",
+    regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
+  },
   { name: "bearer-header", regex: /(Bearer\s+)[A-Za-z0-9._\-+/=]{16,}/gi },
   {
     name: "api-key-header",
@@ -1198,6 +1647,9 @@ function redactSecrets(input) {
   for (const pat of SECRET_PATTERNS) {
     text = text.replace(pat.regex, (...args) => {
       redactedCount++;
+      if (pat.name === "db-connection-string") {
+        return `${args[1]}[REDACTED]${args[2]}`;
+      }
       if (pat.name === "bearer-header" || pat.name === "api-key-header") {
         return `${args[1]}[REDACTED]`;
       }
@@ -1249,7 +1701,7 @@ function buildSessionHandoff(session) {
   if (recentEdits.length > 0) {
     lines.push(``, `## Recent Diff Summary`);
     for (const e of recentEdits) {
-      lines.push(`### \`${e.filePath}\` (${e.tool})`);
+      lines.push(`### \`${e.filePath}\` (${e.tool}${e.inferred ? " \xB7 inferred from shell" : ""})`);
       lines.push("```diff");
       lines.push(clipBlock(e.patchText || "+ [no diff snippet captured]", 600));
       lines.push("```");
@@ -1265,7 +1717,7 @@ function buildSessionHandoff(session) {
   const footer = `
 
 ---
-_Generated locally by PatchTrail \xB7 ${redacted.redactedCount} secret pattern(s) redacted._`;
+_Generated locally by PatchTrail \xB7 ${redacted.redactedCount} common secret pattern(s) redacted (best-effort \u2014 review before sharing)._`;
   return {
     markdown: redacted.text + footer,
     redactedCount: redacted.redactedCount
@@ -1285,7 +1737,7 @@ function buildFileHandoff(filePath, events) {
   ];
   for (const e of recent) {
     lines.push(
-      `### ${new Date(e.timestamp).toISOString()} \xB7 \`${e.agent}\` \xB7 ${e.tool}`
+      `### ${new Date(e.timestamp).toISOString()} \xB7 \`${e.agent}\` \xB7 ${e.tool}${e.inferred ? " (inferred from shell)" : ""}`
     );
     if (e.promptSummary) lines.push(`Prompt: ${e.promptSummary}`);
     if (e.patchText) {
@@ -1297,7 +1749,7 @@ function buildFileHandoff(filePath, events) {
     markdown: redacted.text + `
 
 ---
-_Generated locally by PatchTrail \xB7 ${redacted.redactedCount} secret pattern(s) redacted._`,
+_Generated locally by PatchTrail \xB7 ${redacted.redactedCount} common secret pattern(s) redacted (best-effort \u2014 review before sharing)._`,
     redactedCount: redacted.redactedCount
   };
 }

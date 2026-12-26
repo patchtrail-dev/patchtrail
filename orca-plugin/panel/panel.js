@@ -46,6 +46,7 @@
     if (a === 'codex') return 'Codex';
     if (a === 'gemini') return 'Gemini';
     if (a === 'antigravity') return 'Antigravity';
+    if (a === 'dsh') return 'DSH';
     return String(a || 'agent');
   }
 

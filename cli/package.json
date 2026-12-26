@@ -1,6 +1,6 @@
 {
   "name": "patchtrail",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Zero-dependency local-first CLI for cross-agent AI Blame, Prose Redline Diff, and secret-redacted Handoff Packs across Claude Code, Codex, Gemini CLI, and Antigravity.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",

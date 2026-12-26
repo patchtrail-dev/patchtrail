@@ -12,7 +12,7 @@ import {
   safeTextFromContent,
   stripSystemNoise,
   truncate,
-  walkFiles,
+  walkFilesCapped,
 } from "../utils";
 
 export function defaultGeminiCliDirs(): string[] {
@@ -149,6 +149,31 @@ function conversationDirectory(filePath: string): string {
     : dir;
 }
 
+function isAntigravityToolFailure(resultRow: unknown): boolean {
+  if (!resultRow || typeof resultRow !== "object") return false;
+  const r = resultRow as Record<string, unknown>;
+  const status = String(r.status || "").toUpperCase();
+  if (/^(ERROR|INVALID|FAILED|CANCELLED|CANCELED|DENIED|REJECTED)$/.test(status)) {
+    return true;
+  }
+  if (typeof r.error === "string" && r.error.trim().length > 0) {
+    return true;
+  }
+  return false;
+}
+
+function collectAntigravityToolResults(rows: unknown[], startIdx: number, count: number): unknown[] {
+  const results: unknown[] = [];
+  for (let k = startIdx + 1; k < rows.length && results.length < count; k++) {
+    const next = rows[k];
+    if (!next || typeof next !== "object") continue;
+    const t = String((next as Record<string, unknown>).type || "");
+    if (t === "PLANNER_RESPONSE" || t === "USER_INPUT") break;
+    if (t === "GENERIC") results.push(next);
+  }
+  return results;
+}
+
 export function parseAntigravityTranscriptFile(filePath: string): AgentSession | null {
   const rows = readJsonlLines(filePath);
   if (rows.length === 0) return null;
@@ -211,11 +236,15 @@ export function parseAntigravityTranscriptFile(filePath: string): AgentSession |
       tokens.cacheReadTokens += Number(rec.cache_read_tokens || 0);
 
       const toolCalls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+      const toolResults = toolCalls.length
+        ? collectAntigravityToolResults(rows, index, toolCalls.length)
+        : [];
       if (!toolCalls.length && typeof rec.content === "string" && rec.content.trim()) {
         lastAssistantReply = { text: clipBlock(rec.content.trim(), 8000), timestamp: ts };
       }
-      for (const tcRaw of toolCalls) {
+      for (const [tcIdx, tcRaw] of toolCalls.entries()) {
         if (!tcRaw || typeof tcRaw !== "object") continue;
+        if (isAntigravityToolFailure(toolResults[tcIdx])) continue;
         const tc = tcRaw as Record<string, unknown>;
         const name = String(tc.name || "");
         const args = tc.args && typeof tc.args === "object"
@@ -332,14 +361,24 @@ export function parseAntigravityTranscriptFile(filePath: string): AgentSession |
 export function scanGeminiAndAntigravitySessions(extraDirs: string[] = []): {
   sessions: AgentSession[];
   scannedFiles: number;
+  warnings: string[];
 } {
+  const warnings: string[] = [];
   const cliDirs = [...defaultGeminiCliDirs(), ...extraDirs];
   const cliFiles = new Set<string>();
   for (const dir of cliDirs) {
-    for (const f of walkFiles(
+    const res = walkFilesCapped(
       dir,
-      (fp) => /session-.*\.json$/i.test(path.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/")
-    )) {
+      (fp) => /session-.*\.json$/i.test(path.basename(fp)) && fp.replace(/\\/g, "/").includes("/chats/"),
+      8,
+      1000
+    );
+    if (res.truncated) {
+      warnings.push(
+        `Gemini CLI scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       cliFiles.add(f);
     }
   }
@@ -347,12 +386,18 @@ export function scanGeminiAndAntigravitySessions(extraDirs: string[] = []): {
   const agyDirs = [...defaultAntigravityDirs(), ...extraDirs];
   const agyByConv = new Map<string, string>();
   for (const dir of agyDirs) {
-    for (const f of walkFiles(
+    const res = walkFilesCapped(
       dir,
       (fp) => /^transcript(_full)?\.jsonl$/i.test(path.basename(fp)),
       8,
-      500
-    )) {
+      1000
+    );
+    if (res.truncated) {
+      warnings.push(
+        `Antigravity scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`
+      );
+    }
+    for (const f of res.files) {
       const norm = f.replace(/\\/g, "/");
       const key = normalizeFilePath(conversationDirectory(f));
       const existing = agyByConv.get(key);
@@ -376,5 +421,6 @@ export function scanGeminiAndAntigravitySessions(extraDirs: string[] = []): {
   return {
     sessions,
     scannedFiles: cliFiles.size + agyByConv.size,
+    warnings,
   };
 }

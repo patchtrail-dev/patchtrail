@@ -1,4 +1,4 @@
-export type AgentSource = "claude" | "codex" | "gemini" | "antigravity";
+export type AgentSource = "claude" | "codex" | "gemini" | "antigravity" | "dsh";
 
 export interface TokenUsage {
   inputTokens: number;
@@ -15,6 +15,7 @@ export interface FileEditEvent {
   filePath: string;
   normalizedPath: string;
   tool: string;
+  inferred?: boolean;
   timestamp: number;
   promptSummary: string;
   beforeSnippet: string;
@@ -64,4 +65,5 @@ export interface ScanSummary {
   totalEdits: number;
   byAgent: Record<AgentSource, { sessions: number; edits: number }>;
   scannedFiles: number;
+  warnings: string[];
 }

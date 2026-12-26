@@ -176,6 +176,10 @@ function failedPatch(payload) {
     if (result?.success === false || (typeof exitCode === "number" && exitCode !== 0))
         return true;
     const message = String(result?.output ?? output ?? "").trim();
+    if (/\bProcess exited with code\s+(?!0\b)\d+\b/i.test(message))
+        return true;
+    if (/\bexit(?:ed with)?\s+code\s*[:=]?\s*(?!0\b)-?\d+\b/i.test(message))
+        return true;
     return /^(?:apply_patch (?:verification )?failed|failed to (?:find expected lines|read file|apply patch)|patch (?:rejected|failed)|error:)/i.test(message);
 }
 function parseCodexSessionFile(filePath) {
@@ -345,6 +349,8 @@ function parseCodexSessionFile(filePath) {
             }
         }
         else {
+            if (failedCalls.has(String(payload.call_id)) || failedPatch(payload))
+                continue;
             const snippet = (0, utils_1.clipBlock)(rawArg, 600);
             for (const wf of extractExecWrittenFiles(rawArg)) {
                 const fullFp = resolveFilePath(wf, base);
@@ -356,6 +362,7 @@ function parseCodexSessionFile(filePath) {
                     filePath: fullFp,
                     normalizedPath: (0, utils_1.normalizeFilePath)(fullFp),
                     tool: "exec:write",
+                    inferred: true,
                     timestamp: ts || fallbackTime,
                     promptSummary: lastPrompt,
                     beforeSnippet: "",
@@ -406,8 +413,13 @@ function parseCodexSessionFile(filePath) {
 function scanCodexSessions(extraDirs = []) {
     const dirs = [...defaultCodexDirs(), ...extraDirs];
     const files = new Set();
+    const warnings = [];
     for (const dir of dirs) {
-        for (const f of (0, utils_1.walkFiles)(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"))) {
+        const res = (0, utils_1.walkFilesCapped)(dir, (fp) => fp.toLowerCase().endsWith(".jsonl"), 8, 1000);
+        if (res.truncated) {
+            warnings.push(`Codex scan cap reached in "${dir}" (kept newest ${res.files.length} of ${res.totalMatched}+ logs).`);
+        }
+        for (const f of res.files) {
             files.add(f);
         }
     }
@@ -417,5 +429,5 @@ function scanCodexSessions(extraDirs = []) {
         if (s)
             sessions.push(s);
     }
-    return { sessions, scannedFiles: files.size };
+    return { sessions, scannedFiles: files.size, warnings };
 }
