@@ -4,6 +4,16 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>PatchTrail — Remember What You Asked Your AI Coding Agent</title>
+<meta name="description" content="Local, read-only AI Blame, Prose Redline Diff, CLI & secret-redacted handoffs for Claude Code, Codex, Gemini CLI, Antigravity & DSH." />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://patchtrail.dev/" />
+<meta property="og:title" content="PatchTrail — File AI Blame, Multi-Agent History & Safe Handoff" />
+<meta property="og:description" content="Local, read-only AI Blame, Prose Redline Diff, CLI & secret-redacted handoffs for Claude Code, Codex, Gemini CLI, Antigravity & DSH." />
+<meta property="og:image" content="https://patchtrail.dev/media/patchtrail-demo-poster.jpg" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="PatchTrail — File AI Blame, Multi-Agent History & Safe Handoff" />
+<meta name="twitter:description" content="Local, read-only AI Blame, Prose Redline Diff, CLI & secret-redacted handoffs for Claude Code, Codex, Gemini CLI, Antigravity & DSH." />
+<meta name="twitter:image" content="https://patchtrail.dev/media/patchtrail-demo-poster.jpg" />
 <style>
   :root {
     --bg: #fafafa;
@@ -33,7 +43,27 @@
   .tag { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 4px 10px; border-radius: 999px; }
   h1 { font-size: clamp(36px, 5vw, 54px); letter-spacing: -0.035em; line-height: 1.08; margin: 0 0 20px; font-weight: 650; }
   .lead { font-size: 19px; color: var(--muted); max-width: 660px; margin: 0 0 32px; }
-  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 64px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 32px; }
+  .video-stage {
+    background: #070709; border: 1px solid var(--line); border-radius: 16px;
+    overflow: hidden; margin-bottom: 24px;
+  }
+  .video-frame { position: relative; aspect-ratio: 16 / 9; background: #070709; }
+  .video-stage video { width: 100%; height: 100%; display: block; object-fit: cover; }
+  .sound-btn {
+    position: absolute; top: 14px; right: 14px; z-index: 2;
+    appearance: none; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500;
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(12, 12, 13, 0.72); color: #f5f5f7;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .sound-btn:hover { background: rgba(12, 12, 13, 0.88); }
+  .video-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 16px; font-size: 12px; color: var(--muted);
+    background: var(--surface); border-top: 1px solid var(--line);
+  }
   .btn {
     display: inline-flex; align-items: center; justify-content: center;
     padding: 12px 22px; border-radius: 10px; font-size: 14px; font-weight: 500;
@@ -113,6 +143,17 @@
       <a class="btn" href="https://www.creem.io/product/prod_6tSWdGoR6BuQJLASYDWaAQ">Buy Pro · $14 USD one-time</a>
     </div>
 
+    <section class="video-stage" aria-label="PatchTrail 30-second product walkthrough">
+      <div class="video-frame">
+        <video id="demoVideo" src="./media/patchtrail-demo.mp4" poster="./media/patchtrail-demo-poster.jpg" autoplay muted loop playsinline controls preload="metadata"></video>
+        <button class="sound-btn" id="soundToggle" type="button" aria-pressed="false">Sound off · Unmute</button>
+      </div>
+      <div class="video-bar">
+        <span>30s walkthrough · File AI Blame, Prose Redline Diff, CLI &amp; redacted handoff</span>
+        <span>100% local · Zero cloud upload</span>
+      </div>
+    </section>
+
     <div class="demo" aria-label="PatchTrail Prose Redline Diff Preview">
       <div class="mock-top">
         <div class="mock-brand">
@@ -151,8 +192,8 @@
         <p>Copies a crisp Markdown context pack while redacting common secret patterns (<code>sk-</code>, <code>AIza</code>, <code>ghp_</code>, <code>creem_</code>, Bearer/JWT tokens, DB URLs, PEM keys). Best-effort — review before sharing.</p>
       </div>
       <div class="card">
-        <h3>Four ecosystems + Orca</h3>
-        <p>Compatible with Claude Code, Codex, standalone Gemini CLI, and Antigravity logs in VS Code, Cursor, Windsurf, plus a companion read-only Orca sidebar plugin.</p>
+        <h3>Five ecosystems + Orca</h3>
+        <p>Compatible with Claude Code, Codex, standalone Gemini CLI, Antigravity, and DSH logs in VS Code, Cursor, Windsurf, plus a companion read-only Orca sidebar plugin &amp; CLI.</p>
       </div>
     </div>
 
@@ -192,6 +233,26 @@
       © 2026 Ives Ma. All rights reserved.<br><br>Disclaimer: PatchTrail is an independent utility and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, Google, or Microsoft. Product names appear solely to describe compatible local log formats.
     </footer>
   </div>
+  <script>
+    (function () {
+      var video = document.getElementById("demoVideo");
+      var btn = document.getElementById("soundToggle");
+      if (!video || !btn) return;
+      function sync() {
+        var muted = video.muted || video.volume === 0;
+        btn.setAttribute("aria-pressed", String(!muted));
+        btn.textContent = muted ? "Sound off · Unmute" : "Sound on · Mute";
+      }
+      btn.addEventListener("click", function () {
+        video.muted = !video.muted;
+        if (!video.muted && video.volume === 0) video.volume = 1;
+        video.play().catch(function () {});
+        sync();
+      });
+      video.addEventListener("volumechange", sync);
+      sync();
+    })();
+  </script>
 </body>
 </html>
 
