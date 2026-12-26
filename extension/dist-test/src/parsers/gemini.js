@@ -358,7 +358,7 @@ function parseAntigravityTranscriptFile(filePath) {
     let title = userPrompts[0] || "";
     if (!title) {
         if (edits.length > 0) {
-            const base = path.basename(edits[0].filePath);
+            const base = path.basename(edits[0].filePath.replace(/\\/g, "/"));
             title = `[Subagent] ${base}`;
         }
         else if (firstSystemHint) {
